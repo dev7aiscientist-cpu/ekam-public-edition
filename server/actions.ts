@@ -17,9 +17,10 @@
 //
 // The workspace is a simple chat. Behind it the engine works invisibly
 // on the NVIDIA NIM API (https://integrate.api.nvidia.com/v1) with the
-// visitor's one key: the flagship model divides and combines, the
-// vision model sees images, and each capability routes to its chosen
-// NVIDIA-catalogue model with the flagship family as fallback.
+// visitor's one key: the Qwen model divides and combines first
+// (founder's pick, 1 Dec 2026 — bench 67/72), the vision model sees
+// images, and each capability routes to its chosen NVIDIA-catalogue
+// model with the flagship family as fallback.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, asc, desc, eq } from "drizzle-orm";
@@ -42,6 +43,12 @@ const GLM_FLASH = "z-ai/glm-5-3-flash";
 const STEP5 = "stepfun-ai/step-5-preview";
 const FLUX_KLEIN = "black-forest-labs/flux-3-image-klein";
 
+// The Divider's brain (founder's pick, 1 Dec 2026): Qwen2.5-7B-Instruct —
+// bench 67/72 vs Groq gpt-oss-120b 64/72, same 12 tasks and prompt.
+// Served by NVIDIA NIM on the visitor's key; if NVIDIA ever stops
+// serving it, the Divider falls back to the flagship automatically.
+const QWEN_DIVIDER = "qwen/qwen2.5-7b-instruct";
+
 // Neutral route labels used everywhere outside Developer setup (the
 // "How this was made" view, the learning record) — never a model name.
 const MODEL_ROUTE_LABELS: Record<string, string> = {
@@ -52,6 +59,7 @@ const MODEL_ROUTE_LABELS: Record<string, string> = {
   [LIGHTNING]: "the fast route",
   [GLM_FLASH]: "the multimodal route",
   [STEP5]: "the experimental flagship route",
+  [QWEN_DIVIDER]: "the Qwen route",
   [FLUX_KLEIN]: "the image route",
 };
 
@@ -120,7 +128,7 @@ type Capability = {
 const CAPABILITIES: Capability[] = [
   { key: "code", label: "Best for code", servedBy: "connection", models: [LAGUNA, FLAGSHIP, STEP5], system: "You are a specialist in writing clean, complete code. Return production-ready code with brief explanations." },
   { key: "reasoning", label: "Best for reasoning & maths", servedBy: "connection", models: [DEEPSEEK_FLASH, FLAGSHIP, STEP5], system: "You are a specialist in deep reasoning, mathematics and logic. Show clear step-by-step thinking and a verified final answer." },
-  { key: "planning", label: "Best for planning", servedBy: "connection", models: [FLAGSHIP, STEP5, LIGHTNING], system: "You are a planning specialist. Turn a goal into a clear, ordered, actionable plan." },
+  { key: "planning", label: "Best for planning", servedBy: "connection", models: [QWEN_DIVIDER, FLAGSHIP, STEP5, LIGHTNING], system: "You are a planning specialist. Turn a goal into a clear, ordered, actionable plan." }, // Divider brain: Qwen first (founder's pick, 1 Dec 2026); the Divider and the combiner both run on this capability's models, falling back to flagship if Qwen errors.
   { key: "data", label: "Best for data & formulas", servedBy: "connection", models: [FLAGSHIP, DEEPSEEK_FLASH, STEP5], system: "You are a data specialist. Return clean, valid structured output (JSON, tables, formulas) exactly in the requested shape." },
   { key: "writing", label: "Best for writing", servedBy: "connection", models: [FLAGSHIP, GLM_FLASH, LIGHTNING], system: "You are a writing specialist. Produce polished, well-structured writing that matches the requested tone." },
   { key: "research", label: "Best for research summaries", servedBy: "connection", models: [FLAGSHIP, GLM_FLASH, STEP5], system: "You are a research specialist. Synthesise, summarise and organise material accurately and clearly." },
@@ -589,6 +597,8 @@ Rules:
 - 1 to ${cap} parts. Each part has exactly ONE capability from the list above — never use a capability that is not listed.
 - Each instruction must be self-contained: the specialist sees only the goal line and its own instruction, never the other parts. Include everything that specialist needs.
 - Stop parts from colliding: if one part writes the words and another builds the thing, say so in each instruction (e.g. "Do not write any code", "Leave a placeholder for the headline").
+- Calculations — maths sums, physics problems, anything with numbers and a formula — go to "reasoning". "code" is only for writing actual code like HTML, CSS, Python, or a program.
+- Every part must stand alone: never write "based on the other part", "from the previous part", or "as reported above" in an instruction.
 - Do not split what does not need splitting. A task that is one kind of work — a translation, a single summary, one question — is exactly ONE part.
 - No text outside the JSON object.`;
 }

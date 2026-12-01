@@ -1,0 +1,23 @@
+# EKAM — Public Edition · Render Blueprint (free tier, no card)
+# In the Render Dashboard: New > Blueprint, connect the
+# dev7aiscientist-cpu/ekam-public-edition repo, Apply.
+# Render gives the site a free https://<name>.onrender.com address
+# with the lock on — visitors paste API keys into it, so HTTPS matters.
+#
+# Free tier limits, honestly: the service sleeps after 15 minutes idle
+# (about 1 minute to wake), and with no persistent disk the data/
+# folder (accounts, keys, chats) is wiped whenever Render restarts or
+# redeploys the service. Fine for the first live test; the real launch
+# wants the $7/mo instance + a disk.
+services:
+  - type: web
+    name: ekam-public-edition
+    runtime: node
+    plan: free
+    region: singapore
+    buildCommand: bun install --frozen-lockfile
+    startCommand: bun run start
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
