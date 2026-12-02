@@ -101,7 +101,7 @@ type TaskSection = {
 };
 
 const TASK_BOARD: TaskSection[] = [
-  { id: "brain", task: "The brain — dividing every task", model: QWEN_DIVIDER, modelUrl: "https://build.nvidia.com/qwen/qwen2.5-7b-instruct", group: "core", blurb: "EKAM's Divider brain — it splits your ask into parts and combines the specialists' work into one final answer. Bench 67/72, founder's pick." },
+  { id: "brain", task: "The brain — dividing every task", model: QWEN_DIVIDER, modelUrl: "https://build.nvidia.com/settings/api-keys", group: "core", blurb: "EKAM's Divider brain — it splits your ask into parts and combines the specialists' work into one final answer. Bench 67/72, founder's pick." },
   { id: "flagship", task: "Deepest reasoning — the flagship", model: FLAGSHIP, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b", group: "core", blurb: "EKAM's deepest mind — the strongest reasoning, and the fallback behind every seat when another model can't answer." },
   { id: "vision", task: "Vision — seeing images & screenshots", model: SUPER_VL, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b", group: "core", blurb: "Looks at the photos and screenshots you attach and describes what it sees, so the chat can work with them." },
   { id: "reasoning", task: "Reasoning & maths", model: DEEPSEEK_FLASH, modelUrl: "https://build.nvidia.com/deepseek-ai/deepseek-v4.1-flash", group: "core", blurb: "Deep step-by-step thinking for maths, logic and hard problems." },
