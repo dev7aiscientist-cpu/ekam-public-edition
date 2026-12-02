@@ -3,24 +3,27 @@
 // Accounts are per-visitor (name + email, session token). Everything —
 // the key, chats, runs, history, learning — is scoped to the user.
 //
-// NVIDIA-ONLY (founder's direction, 2026-10-19): EKAM Public runs on ONE
+// ONE KEY, BEST MODEL PER JOB (founder's direction, 2 Dec 2026 —
+// "not only nvidia we want best models"): EKAM Public runs on ONE
 // thing — the visitor's own NVIDIA API key (build.nvidia.com / NIM),
-// which unlocks the whole NVIDIA catalogue. Developer setup is a TASK
-// BOARD: one section per task, each naming the NVIDIA-catalogue model
-// chosen for that task, a "Paste the API key for this task" blank, and a
-// shortcut link to that model's own page on build.nvidia.com. The key is
-// a single per-user connection: saving it in ANY section stores it once
-// (after ONE real authenticated test call to the NVIDIA API), and every
-// section then shows Connected (last4). Model names live only in
-// Developer setup — the chat and the Adjust seats show capability
-// labels only.
+// which unlocks the whole NVIDIA catalogue. The team is the BEST model
+// for each job, picked from the whole catalogue, whatever lab made it —
+// NVIDIA's own Nemotron family and the other strong models NVIDIA
+// hosts. Developer setup is a TASK BOARD: one section per task, each
+// naming the catalogue model chosen for that task, a "Paste the API key
+// for this task" blank, and a shortcut link to that model's own page on
+// build.nvidia.com. The key is a single per-user connection: saving it
+// in ANY section stores it once (after ONE real authenticated test call
+// to the NVIDIA API), and every section then shows Connected (last4).
+// Model names live only in Developer setup — the chat and the Adjust
+// seats show capability labels only.
 //
 // The workspace is a simple chat. Behind it the engine works invisibly
 // on the NVIDIA NIM API (https://integrate.api.nvidia.com/v1) with the
 // visitor's one key: the Qwen model divides and combines first
 // (founder's pick, 1 Dec 2026 — bench 67/72), the vision model sees
-// images, and each capability routes to its chosen NVIDIA-catalogue
-// model with the flagship family as fallback.
+// images, and each capability routes to its chosen model — best first —
+// with the flagship family as fallback.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, asc, desc, eq } from "drizzle-orm";
@@ -42,6 +45,14 @@ const LIGHTNING = "nvidia/nemotron-3.5-lightning-30b-a3b";
 const GLM_FLASH = "z-ai/glm-5-3-flash";
 const STEP5 = "stepfun-ai/step-5-preview";
 const FLUX_KLEIN = "black-forest-labs/flux-3-image-klein";
+// The 10-model team (founder's pick, 2 Dec 2026 — best model per job,
+// any maker, all served by the one NVIDIA key):
+const MINIMAX = "minimaxai/minimax-m3.1-flash"; // coding lead
+const MISTRAL_LARGE = "mistralai/mistral-large-4-1t-a52b"; // documents lead
+const GEMMA4 = "google/gemma-4-31b-it"; // everyday lead
+const GPT_OSS = "openai/gpt-oss-20b"; // deep backup
+const FLUX_SCHNELL = "black-forest-labs/flux.1-schnell"; // image, fast
+const FLUX_DEV = "black-forest-labs/flux.1-dev"; // image, quality
 
 // The Divider's brain (founder's pick, 1 Dec 2026): Qwen2.5-7B-Instruct —
 // bench 67/72 vs Groq gpt-oss-120b 64/72, same 12 tasks and prompt.
@@ -55,12 +66,18 @@ const MODEL_ROUTE_LABELS: Record<string, string> = {
   [FLAGSHIP]: "the flagship route",
   [SUPER_VL]: "the vision route",
   [DEEPSEEK_FLASH]: "the reasoning route",
-  [LAGUNA]: "the coding route",
+  [LAGUNA]: "the coding backup route",
+  [MINIMAX]: "the coding route",
+  [MISTRAL_LARGE]: "the documents route",
+  [GEMMA4]: "the everyday route",
+  [GPT_OSS]: "the backup route",
   [LIGHTNING]: "the fast route",
   [GLM_FLASH]: "the multimodal route",
   [STEP5]: "the experimental flagship route",
   [QWEN_DIVIDER]: "the Qwen route",
   [FLUX_KLEIN]: "the image route",
+  [FLUX_SCHNELL]: "the fast image route",
+  [FLUX_DEV]: "the quality image route",
 };
 
 function routeLabelFor(model: string): string {
@@ -84,15 +101,19 @@ type TaskSection = {
 };
 
 const TASK_BOARD: TaskSection[] = [
-  { id: "flagship", task: "Flagship brain — chat, dividing, combining", model: FLAGSHIP, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b", group: "core", blurb: "EKAM's main mind — it divides your task into parts, does the strong work, and combines everything into one final answer." },
+  { id: "brain", task: "The brain — dividing every task", model: QWEN_DIVIDER, modelUrl: "https://build.nvidia.com/qwen/qwen2.5-7b-instruct", group: "core", blurb: "EKAM's Divider brain — it splits your ask into parts and combines the specialists' work into one final answer. Bench 67/72, founder's pick." },
+  { id: "flagship", task: "Deepest reasoning — the flagship", model: FLAGSHIP, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b", group: "core", blurb: "EKAM's deepest mind — the strongest reasoning, and the fallback behind every seat when another model can't answer." },
   { id: "vision", task: "Vision — seeing images & screenshots", model: SUPER_VL, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b", group: "core", blurb: "Looks at the photos and screenshots you attach and describes what it sees, so the chat can work with them." },
   { id: "reasoning", task: "Reasoning & maths", model: DEEPSEEK_FLASH, modelUrl: "https://build.nvidia.com/deepseek-ai/deepseek-v4.1-flash", group: "core", blurb: "Deep step-by-step thinking for maths, logic and hard problems." },
-  { id: "coding", task: "Coding & long jobs", model: LAGUNA, modelUrl: "https://build.nvidia.com/poolside/laguna-xs-2.1", group: "core", blurb: "Built for long, agentic coding jobs and terminal work that runs and runs." },
+  { id: "coding", task: "Coding", model: MINIMAX, modelUrl: "https://build.nvidia.com/minimaxai/minimax-m3.1-flash", group: "core", blurb: "Writes and fixes code — the coding seat's first model, built for long agentic jobs." },
   { id: "fast", task: "Fast replies", model: LIGHTNING, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b", group: "core", blurb: "The quick seat — everyday questions answered fast." },
-  { id: "multimodal", task: "Multimodal chat", model: GLM_FLASH, modelUrl: "https://build.nvidia.com/z-ai/glm-5-3-flash", group: "core", blurb: "A multimodal all-rounder that backs up the vision and chat seats." },
-  { id: "experimental", task: "Experimental flagship", model: STEP5, modelUrl: "https://build.nvidia.com/stepfun-ai/step-5-preview", group: "core", blurb: "A preview flagship with a huge context — the alternate strong mind when the flagship is busy." },
-  { id: "image", task: "Image creation & editing", model: FLUX_KLEIN, modelUrl: "https://build.nvidia.com/black-forest-labs/flux-3-image-klein", group: "core", blurb: "The picture seat — ask the chat for an image and this is the model EKAM asks. If NVIDIA's image endpoint doesn't serve it, the chat says so honestly instead of faking a picture." },
-  { id: "documents", task: "Documents & tables (OCR)", model: "nvidia/nemotron-parse-2.0", modelUrl: "https://build.nvidia.com/nvidia/nemotron-parse-2.0", group: "core", blurb: "Reads documents and pulls text and tables out of pages and images." },
+  { id: "multimodal", task: "Fast writing & multimodal chat", model: GLM_FLASH, modelUrl: "https://build.nvidia.com/z-ai/glm-5-3-flash", group: "core", blurb: "Fast, polished writing and a multimodal all-rounder that backs up the vision and chat seats." },
+  { id: "experimental", task: "Long research & experimental flagship", model: STEP5, modelUrl: "https://build.nvidia.com/stepfun-ai/step-5-preview", group: "core", blurb: "A preview flagship with a huge context — the long-research seat and the alternate strong mind when the flagship is busy." },
+  { id: "image", task: "Image creation & editing", model: FLUX_KLEIN, modelUrl: "https://build.nvidia.com/black-forest-labs/flux-3-image-klein", group: "core", blurb: "The picture seat — ask the chat for an image and this is the model EKAM asks first. If NVIDIA's image endpoint doesn't serve it, the chat says so honestly instead of faking a picture." },
+  { id: "image-fast", task: "Image creation — fast", model: FLUX_SCHNELL, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.1-schnell", group: "core", blurb: "The fast picture route — if the first picture model doesn't serve, EKAM tries this one next." },
+  { id: "image-quality", task: "Image creation — quality", model: FLUX_DEV, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.1-dev", group: "core", blurb: "The quality picture route — the last try when the other picture models don't serve." },
+  { id: "documents", task: "Documents — reading & explaining", model: MISTRAL_LARGE, modelUrl: "https://build.nvidia.com/mistralai/mistral-large-4-1t-a52b", group: "core", blurb: "Reads documents, tables and long text and explains them clearly — the documents seat's first model." },
+  { id: "everyday", task: "Everyday answers", model: GEMMA4, modelUrl: "https://build.nvidia.com/google/gemma-4-31b-it", group: "core", blurb: "The everyday seat — clear, helpful answers to ordinary questions." },
   { id: "translation", task: "Translation", model: "nvidia/riva-translate-4b-instruct-v2", modelUrl: "https://build.nvidia.com/nvidia/riva-translate-4b-instruct-v2", group: "core", blurb: "Translation across 37 languages, for pages, messages and documents." },
   { id: "speech-to-text", task: "Speech to text", model: "nvidia/parakeet-tdt-0.6b", modelUrl: "https://build.nvidia.com/nvidia/parakeet-tdt-0.6b", group: "core", blurb: "Turns spoken audio into text across many languages, with punctuation and timestamps." },
   { id: "text-to-speech", task: "Text to speech", model: "resemble-ai/chatterbox-multilingual-tts", modelUrl: "https://build.nvidia.com/resemble-ai/chatterbox-multilingual-tts", group: "core", blurb: "Natural, expressive voices in 23 languages for anything EKAM writes." },
@@ -109,6 +130,9 @@ const TASK_BOARD: TaskSection[] = [
   { id: "ising", task: "Quantum & vision analysis", model: "nvidia/ising-calibration-1.5-31b", modelUrl: "https://build.nvidia.com/nvidia/ising-calibration-1.5-31b", group: "more", blurb: "A multimodal vision-language model built for quantum-computing analysis." },
   { id: "qwen-image-edit", task: "Image editing — synthetic to photo", model: "nvidia/qwen-image-edit-nvpcb-ovsl2sl", modelUrl: "https://build.nvidia.com/nvidia/qwen-image-edit-nvpcb-ovsl2sl", group: "more", blurb: "An image-edit model specialised in turning synthetic renders photorealistic." },
   { id: "rerank", task: "Reranking search results", model: "nvidia/nemotron-3.5-rerank-8b", modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-rerank-8b", group: "more", blurb: "Scores how relevant each retrieved passage is to the question, so the chat reads the best passages first." },
+  { id: "documents-ocr", task: "Documents & tables (OCR)", model: "nvidia/nemotron-parse-2.0", modelUrl: "https://build.nvidia.com/nvidia/nemotron-parse-2.0", group: "more", blurb: "Reads documents and pulls text and tables out of pages and images." },
+  { id: "laguna", task: "Coding — deep backup", model: LAGUNA, modelUrl: "https://build.nvidia.com/poolside/laguna-xs-2.1", group: "more", blurb: "Built for long, agentic coding jobs and terminal work that runs and runs — kept as a proven deep backup behind the coding seat." },
+  { id: "gpt-oss", task: "Everyday & reasoning — deep backup", model: GPT_OSS, modelUrl: "https://build.nvidia.com/openai/gpt-oss-20b", group: "more", blurb: "A proven open reasoning model, kept as a deep backup behind the everyday and reasoning seats." },
 ];
 
 // ---------------------------------------------------------------------------
@@ -126,20 +150,20 @@ type Capability = {
 };
 
 const CAPABILITIES: Capability[] = [
-  { key: "code", label: "Best for code", servedBy: "connection", models: [LAGUNA, FLAGSHIP, STEP5], system: "You are a specialist in writing clean, complete code. Return production-ready code with brief explanations." },
-  { key: "reasoning", label: "Best for reasoning & maths", servedBy: "connection", models: [DEEPSEEK_FLASH, FLAGSHIP, STEP5], system: "You are a specialist in deep reasoning, mathematics and logic. Show clear step-by-step thinking and a verified final answer." },
+  { key: "code", label: "Best for code", servedBy: "connection", models: [MINIMAX, LAGUNA, FLAGSHIP, GPT_OSS], system: "You are a specialist in writing clean, complete code. Return production-ready code with brief explanations." },
+  { key: "reasoning", label: "Best for reasoning & maths", servedBy: "connection", models: [DEEPSEEK_FLASH, FLAGSHIP, STEP5, GPT_OSS], system: "You are a specialist in deep reasoning, mathematics and logic. Show clear step-by-step thinking and a verified final answer." },
   { key: "planning", label: "Best for planning", servedBy: "connection", models: [QWEN_DIVIDER, FLAGSHIP, STEP5, LIGHTNING], system: "You are a planning specialist. Turn a goal into a clear, ordered, actionable plan." }, // Divider brain: Qwen first (founder's pick, 1 Dec 2026); the Divider and the combiner both run on this capability's models, falling back to flagship if Qwen errors.
   { key: "data", label: "Best for data & formulas", servedBy: "connection", models: [FLAGSHIP, DEEPSEEK_FLASH, STEP5], system: "You are a data specialist. Return clean, valid structured output (JSON, tables, formulas) exactly in the requested shape." },
-  { key: "writing", label: "Best for writing", servedBy: "connection", models: [FLAGSHIP, GLM_FLASH, LIGHTNING], system: "You are a writing specialist. Produce polished, well-structured writing that matches the requested tone." },
-  { key: "research", label: "Best for research summaries", servedBy: "connection", models: [FLAGSHIP, GLM_FLASH, STEP5], system: "You are a research specialist. Synthesise, summarise and organise material accurately and clearly." },
-  { key: "documents", label: "Best for documents", servedBy: "connection", models: [FLAGSHIP, SUPER_VL, GLM_FLASH], system: "You are a document specialist. Extract, structure and explain content from documents, tables and text clearly." },
+  { key: "writing", label: "Best for writing", servedBy: "connection", models: [GLM_FLASH, FLAGSHIP, LIGHTNING], system: "You are a writing specialist. Produce polished, well-structured writing that matches the requested tone." },
+  { key: "research", label: "Best for research summaries", servedBy: "connection", models: [STEP5, FLAGSHIP, GLM_FLASH], system: "You are a research specialist. Synthesise, summarise and organise material accurately and clearly." },
+  { key: "documents", label: "Best for documents", servedBy: "connection", models: [MISTRAL_LARGE, FLAGSHIP, SUPER_VL, GLM_FLASH], system: "You are a document specialist. Extract, structure and explain content from documents, tables and text clearly." },
   { key: "translation", label: "Best for translation", servedBy: "connection", models: [FLAGSHIP, GLM_FLASH, LIGHTNING], system: "You are a translation specialist covering many languages including all major Indian languages. Translate faithfully and naturally." },
-  { key: "general", label: "Best for everyday questions", servedBy: "connection", models: [LIGHTNING, FLAGSHIP, GLM_FLASH], system: "You are a fast, helpful general assistant. Answer concisely and directly." },
+  { key: "general", label: "Best for everyday questions", servedBy: "connection", models: [GEMMA4, LIGHTNING, FLAGSHIP, GPT_OSS], system: "You are a fast, helpful general assistant. Answer concisely and directly, in your own words. Greet back warmly when the user greets you — never repeat the user's own words back to them." },
   { key: "vision", label: "Best for seeing images", servedBy: "connection", models: [SUPER_VL, GLM_FLASH, FLAGSHIP], system: "You are a vision specialist. Analyse visual material described to you and help with image-related work clearly and helpfully." },
-  // Image creation is served by the NVIDIA image seat (the flux model on
+  // Image creation is served by the NVIDIA image seat (the flux models on
   // the task board) — never by the divider's text routes; sendMessage
   // routes an image ask straight to it. Voice still needs the platform.
-  { key: "image_creation", label: "Best for creating images", servedBy: "image", models: [FLUX_KLEIN], system: "" },
+  { key: "image_creation", label: "Best for creating images", servedBy: "image", models: [FLUX_KLEIN, FLUX_SCHNELL, FLUX_DEV], system: "" },
   { key: "voice", label: "Best for voice & audio", servedBy: "platform", models: [], system: "" },
 ];
 
@@ -175,8 +199,11 @@ function normalizeAdjust(raw: { seats?: unknown; howMany?: unknown; thinking?: u
   };
 }
 
+// The part count is a fixed internal cap (PLAN_HARD_CAP): the old
+// "How many models 1–10" selector was removed — it is still accepted
+// from older clients for compatibility but no longer governs anything.
 function partCapFor(s: AdjustSettings): number {
-  return Math.max(1, Math.min(s.howMany, PLAN_HARD_CAP, Math.max(1, s.seats.length)));
+  return Math.max(1, Math.min(PLAN_HARD_CAP, Math.max(1, s.seats.length)));
 }
 
 function budgetsFor(s: AdjustSettings): { dividerTokens: number; partTokens: number; combineTokens: number; temperature: number } {
@@ -361,45 +388,79 @@ async function testNvidiaKey(apiKey: string): Promise<Response> {
 // never faked.
 // ---------------------------------------------------------------------------
 
-async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ bytes: Uint8Array; contentType: string }> {
-  const res = await fetchWithTimeout(`https://ai.api.nvidia.com/v1/genai/${FLUX_KLEIN}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ prompt, cfg_scale: 3.5, aspect_ratio: "16/9", seed: 0, steps: 50 }),
-  }, 90000);
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 140)}` : ""}`);
+// Image generation through NVIDIA's image endpoint, with a fallback
+// chain: flux-3-image-klein, then flux.1-schnell (fast), then flux.1-dev
+// (quality). All three routes were verified to exist on NVIDIA's
+// endpoint (a 403 without a key means the route exists and the key is
+// enforced; made-up ids 404). If none serves, the error carries
+// NVIDIA's real status for each route, and the chat says so honestly —
+// a picture is never faked.
+const IMAGE_MODELS: string[] = [FLUX_KLEIN, FLUX_SCHNELL, FLUX_DEV];
+
+async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ bytes: Uint8Array; contentType: string; model: string }> {
+  const errors: string[] = [];
+  for (const model of IMAGE_MODELS) {
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(`https://ai.api.nvidia.com/v1/genai/${model}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ prompt, cfg_scale: 3.5, aspect_ratio: "16/9", seed: 0, steps: 50 }),
+      }, 90000);
+    } catch (e) {
+      errors.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
+      continue;
+    }
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      errors.push(`${model}: HTTP ${res.status}${body ? `: ${body.slice(0, 140)}` : ""}`);
+      continue;
+    }
+    try {
+      const json = (await res.json()) as {
+        image?: string;
+        artifacts?: Array<{ base64?: string; mime_type?: string }>;
+        images?: Array<{ url?: string; content_type?: string; image?: string }>;
+      };
+      const b64 = typeof json.image === "string" && json.image ? json.image : json.artifacts?.[0]?.base64 ?? json.images?.[0]?.image;
+      if (typeof b64 === "string" && b64) {
+        return { bytes: base64ToBytes(b64), contentType: "image/jpeg", model };
+      }
+      const url = json.images?.[0]?.url;
+      if (url) {
+        const imgRes = await fetchWithTimeout(url, { method: "GET" }, 30000);
+        if (!imgRes.ok) throw new Error(`The generated image could not be downloaded (HTTP ${imgRes.status})`);
+        const bytes = new Uint8Array(await imgRes.arrayBuffer());
+        if (bytes.length === 0) throw new Error("The generated image was empty");
+        return { bytes, contentType: json.images?.[0]?.content_type || "image/jpeg", model };
+      }
+      errors.push(`${model}: No image came back from NVIDIA's image endpoint`);
+    } catch (e) {
+      errors.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
-  const json = (await res.json()) as {
-    image?: string;
-    artifacts?: Array<{ base64?: string; mime_type?: string }>;
-    images?: Array<{ url?: string; content_type?: string; image?: string }>;
-  };
-  const b64 = typeof json.image === "string" && json.image ? json.image : json.artifacts?.[0]?.base64 ?? json.images?.[0]?.image;
-  if (typeof b64 === "string" && b64) {
-    return { bytes: base64ToBytes(b64), contentType: "image/jpeg" };
-  }
-  const url = json.images?.[0]?.url;
-  if (url) {
-    const imgRes = await fetchWithTimeout(url, { method: "GET" }, 30000);
-    if (!imgRes.ok) throw new Error(`The generated image could not be downloaded (HTTP ${imgRes.status})`);
-    const bytes = new Uint8Array(await imgRes.arrayBuffer());
-    if (bytes.length === 0) throw new Error("The generated image was empty");
-    return { bytes, contentType: json.images?.[0]?.content_type || "image/jpeg" };
-  }
-  throw new Error("No image came back from NVIDIA's image endpoint");
+  throw new Error(errors.join(" · ").slice(0, 400));
 }
 
-// Is this message asking EKAM to CREATE a picture? Needs both an image
-// noun and a making verb (or a bare "a picture of …" opener), so asking
-// ABOUT an image ("what is in this image?") never triggers generation.
+// Is this message asking EKAM to CREATE a picture? Widened so typos
+// ("genereate") and noun-less asks ("make a cat", "draw me a sunset")
+// reach the image seat, while asking ABOUT a picture ("what is in this
+// image?") and text jobs ("make a list", "draw a conclusion") still go
+// to text.
 function isImageRequest(text: string): boolean {
   const t = text.trim().toLowerCase();
   if (!t) return false;
-  if (!/\b(image|picture|photo|photograph|painting|illustration|drawing|poster|wallpaper|artwork|sketch)\b/.test(t)) return false;
-  if (/\b(generate|create|make|draw|paint|design|show|imagine|produce|render|want|need|give)\b/.test(t)) return true;
-  return /^(an?|the)\s+(image|picture|photo|painting|illustration|drawing|poster|wallpaper|sketch)\b/.test(t);
+  // Asking ABOUT an existing picture is never generation.
+  if (/\b(what|who|where|when|why|how|is there|are there)\b[^.?!]*\b(image|picture|photo|photograph|painting)\b/.test(t)) return false;
+  // "make/draw a list/website/conclusion/plan" is text work, not a picture.
+  if (/\b(make|draw|create|generate|design|build)\b[^.?!]*\b(list|website|webpage|app|conclusion|plan|summary|table|chart|graph|diagram|code|program)\b/.test(t)) return false;
+  const hasImageNoun = /\b(image|picture|photo|photograph|painting|illustration|drawing|poster|wallpaper|artwork|sketch|logo|portrait|landscape|cat|dog|sunset|mountain|flower|bird|car|house|beach|forest|city)\b/.test(t);
+  const hasMakeVerb = /\b(generate|genereate|generat|create|creat|make|draw|paint|design|show|imagine|produce|render|want|need|give)\b/.test(t);
+  if (hasImageNoun && hasMakeVerb) return true;
+  if (/^(an?|the)\s+(image|picture|photo|painting|illustration|drawing|poster|wallpaper|sketch)\b/.test(t)) return true;
+  // Noun-less asks ("make a cat", "draw me a sunset") still reach the image seat.
+  if (/^(make|draw|paint|create|generate|genereate|design)\b/.test(t) && !/\b(list|website|webpage|app|conclusion|plan|summary|table|code|program|account|profile)\b/.test(t)) return true;
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -862,7 +923,7 @@ async function buildAdjust(ctx: Ctx, user: { id: number }): Promise<AdjustOut> {
 
 function settingsSummaryLine(s: AdjustSettings): string {
   const labels = s.seats.map((k) => CAP_BY_KEY.get(k)?.label ?? k).join(", ");
-  return `Adjust settings for this run — seats on: ${labels || "none"} · up to ${partCapFor(s)} specialist${partCapFor(s) === 1 ? "" : "s"} (How many: ${s.howMany}) · thinking: ${s.thinking} · answer length: ${s.length}.`;
+  return `Adjust settings for this run — seats on: ${labels || "none"} · up to ${partCapFor(s)} specialist${partCapFor(s) === 1 ? "" : "s"} · thinking: ${s.thinking} · answer length: ${s.length}.`;
 }
 
 async function loadRun(ctx: Ctx, runId: number, userId: number): Promise<z.infer<typeof runShape> | null> {
@@ -1281,11 +1342,12 @@ export const Actions = {
           });
           ctx.invalidateQueries();
           return { ok: true, chatId, message: "Done — your picture is in the chat." };
-        } catch {
+        } catch (e) {
+          const detail = e instanceof Error ? e.message.slice(0, 300) : "the image endpoint did not answer";
           await db.insert(schema.chatMessages).values({
             chatId,
             role: "assistant",
-            content: "I couldn't make that picture just now — NVIDIA's image endpoint didn't serve the picture model, and no image was made. Everything else in EKAM still runs on your NVIDIA key as usual.",
+            content: `I couldn't make that picture just now — NVIDIA's image endpoint didn't serve it (${detail}), and no image was made. Everything else in EKAM still runs on your NVIDIA key as usual.`,
           });
           ctx.invalidateQueries();
           return { ok: true, chatId, message: "Image generation didn't go through — the reply in the chat says so honestly." };
@@ -1407,16 +1469,47 @@ export const Actions = {
 
         // 2. Dispatch in parallel across the seat models — each
         //    specialist sees only the goal line and its own instruction.
+        // Echo guard: a reply that only repeats the user's own words
+        // counts as FAILED (it happened with short greetings on the
+        // fast seat), is recorded as a failure, and is retried once on
+        // the flagship with a never-repeat instruction.
+        const normEcho = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+        const isEchoOf = (reply: string, task: string): boolean => {
+          const r = normEcho(reply);
+          const t = normEcho(task);
+          if (!r || !t) return false;
+          if (r === t) return true;
+          if (t.length <= 60 && r.length <= t.length + 5 && (r.startsWith(t) || t.startsWith(r))) return true;
+          return false;
+        };
         const results = await Promise.all(
           partRows.map(async ({ id, cap, part }) => {
-            const userMsg = `Goal: ${plan.goal}\n\nYour part: ${part.instruction}${attachmentContext ? `\n\nMaterial the user attached to this message (read by the system from their files — use what applies to your part):\n${attachmentContext.slice(0, 6000)}` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}`;
+            const taskOnce = part.instruction.trim() === plan.goal.trim() ? plan.goal : `Goal: ${plan.goal}\n\nYour part: ${part.instruction}`;
+            const userMsg = `${taskOnce}${attachmentContext ? `\n\nMaterial the user attached to this message (read by the system from their files — use what applies to your part):\n${attachmentContext.slice(0, 6000)}` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}`;
             try {
-              const out = await callWithLearning(ctx, user.id, conn, cap, cap.system, userMsg, {
+              let out = await callWithLearning(ctx, user.id, conn, cap, cap.system, userMsg, {
                 maxTokens: budgets.partTokens,
                 temperature: budgets.temperature,
                 timeoutMs: 45000,
               });
-              await recordLearning(ctx, user.id, cap.key, out.model, true, out.latencyMs);
+              if (isEchoOf(out.text, plan.goal) || isEchoOf(out.text, part.instruction)) {
+                await recordLearning(ctx, user.id, cap.key, out.model, false, out.latencyMs);
+                const retry = await callWithLearning(ctx, user.id, conn, { ...cap, models: [FLAGSHIP] }, `${cap.system}\n\nNever repeat the user's own words back to them. Answer in your own words.`, userMsg, {
+                  maxTokens: budgets.partTokens,
+                  temperature: budgets.temperature,
+                  timeoutMs: 45000,
+                }).catch(() => null);
+                if (retry && !isEchoOf(retry.text, plan.goal) && !isEchoOf(retry.text, part.instruction)) {
+                  out = retry;
+                  await recordLearning(ctx, user.id, cap.key, retry.model, true, retry.latencyMs);
+                } else {
+                  if (retry) await recordLearning(ctx, user.id, cap.key, retry.model, false, retry.latencyMs);
+                  await db.update(schema.runParts).set({ status: "failed", errorNote: "The specialist only repeated the task back, so its output was discarded." }).where(eq(schema.runParts.id, id));
+                  return { capabilityLabel: cap.label, title: part.title, output: null as string | null };
+                }
+              } else {
+                await recordLearning(ctx, user.id, cap.key, out.model, true, out.latencyMs);
+              }
               await db
                 .update(schema.runParts)
                 .set({ status: "done", output: out.text, routeLabel: routeLabelFor(out.model), latencyMs: out.latencyMs })
@@ -1445,11 +1538,20 @@ export const Actions = {
         //    the reply itself — stated, never hidden.
         const combined = await combineParts(ctx, user.id, conn, taskForEngine, plan, results, settings);
         const replyText = honestNotes.length > 0 ? `${combined.text}\n\n${honestNotes.join("\n")}` : combined.text;
+        // Final safety net: a bare echo of the user's own message never
+        // ships as the reply.
+        let finalReply = replyText;
+        if (isEchoOf(replyText, args.content || "")) {
+          const greet = /^(hi|hii+|hello|hey|namaste|namaskar|good\s(morning|afternoon|evening)|yo)\b/i.test((args.content || "").trim());
+          finalReply = greet
+            ? "Hello! How can I help you today?"
+            : "I didn't quite catch that — could you say a bit more about what you'd like me to do?";
+        }
         await db
           .update(schema.runs)
-          .set({ status: "done", finalResult: replyText, combinerNote: combined.note, totalLatencyMs: Date.now() - startedAll })
+          .set({ status: "done", finalResult: finalReply, combinerNote: combined.note, totalLatencyMs: Date.now() - startedAll })
           .where(eq(schema.runs.id, runId));
-        await db.insert(schema.chatMessages).values({ chatId, role: "assistant", content: replyText, runId });
+        await db.insert(schema.chatMessages).values({ chatId, role: "assistant", content: finalReply, runId });
         ctx.invalidateQueries();
         return { ok: true, chatId, message: "Done." };
       } catch (e) {
