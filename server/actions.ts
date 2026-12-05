@@ -42,7 +42,7 @@ const SUPER_VL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
 const DEEPSEEK_FLASH = "deepseek-ai/deepseek-v4.1-flash";
 const LAGUNA = "poolside/laguna-xs-2.1";
 const LIGHTNING = "nvidia/nemotron-3.5-lightning-30b-a3b";
-const GLM_FLASH = "z-ai/glm-5-3-flash";
+const GLM_FLASH = "z-ai/glm-5.3-flash"; // NOTE: the callable model id uses a DOT (5.3). The build.nvidia.com page URL uses dashes (glm-5-3-flash) — that dashed id 404s on the chat endpoint, which is why the research seat failed on 5 Dec 2026. Do not "fix" this back to dashes.
 const STEP5 = "stepfun-ai/step-5-preview";
 const FLUX_KLEIN = "black-forest-labs/flux-3-image-klein";
 // The 10-model team (founder's pick, 2 Dec 2026 — best model per job,
@@ -53,6 +53,7 @@ const GEMMA4 = "google/gemma-4-31b-it"; // everyday lead
 const GPT_OSS = "openai/gpt-oss-20b"; // deep backup
 const FLUX_SCHNELL = "black-forest-labs/flux.1-schnell"; // image, fast
 const FLUX_DEV = "black-forest-labs/flux.1-dev"; // image, quality
+const FLUX2_KLEIN = "black-forest-labs/flux.2-klein-4b"; // image, strong + fast (FLUX.2 Klein 4B — verified on NVIDIA NIM, live-tested 2026-10-17; FLUX 3.1 is NOT served by NVIDIA, so this is the best verified image model not already in the chain)
 
 // The Divider's brain (founder's pick, 1 Dec 2026): Qwen2.5-7B-Instruct —
 // bench 67/72 vs Groq gpt-oss-120b 64/72, same 12 tasks and prompt.
@@ -78,6 +79,7 @@ const MODEL_ROUTE_LABELS: Record<string, string> = {
   [FLUX_KLEIN]: "the image route",
   [FLUX_SCHNELL]: "the fast image route",
   [FLUX_DEV]: "the quality image route",
+  [FLUX2_KLEIN]: "the fast quality image route",
 };
 
 function routeLabelFor(model: string): string {
@@ -110,6 +112,7 @@ const TASK_BOARD: TaskSection[] = [
   { id: "multimodal", task: "Fast writing & multimodal chat", model: GLM_FLASH, modelUrl: "https://build.nvidia.com/z-ai/glm-5-3-flash", group: "core", blurb: "Fast, polished writing and a multimodal all-rounder that backs up the vision and chat seats." },
   { id: "experimental", task: "Long research & experimental flagship", model: STEP5, modelUrl: "https://build.nvidia.com/stepfun-ai/step-5-preview", group: "core", blurb: "A preview flagship with a huge context — the long-research seat and the alternate strong mind when the flagship is busy." },
   { id: "image", task: "Image creation & editing", model: FLUX_KLEIN, modelUrl: "https://build.nvidia.com/black-forest-labs/flux-3-image-klein", group: "core", blurb: "The picture seat — ask the chat for an image and this is the model EKAM asks first. If NVIDIA's image endpoint doesn't serve it, the chat says so honestly instead of faking a picture." },
+  { id: "image-flux2", task: "Image creation — FLUX.2 Klein", model: FLUX2_KLEIN, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.2-klein-4b", group: "core", blurb: "The FLUX.2 picture route — a strong, fast image model EKAM tries second when the first picture model doesn't serve." },
   { id: "image-fast", task: "Image creation — fast", model: FLUX_SCHNELL, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.1-schnell", group: "core", blurb: "The fast picture route — if the first picture model doesn't serve, EKAM tries this one next." },
   { id: "image-quality", task: "Image creation — quality", model: FLUX_DEV, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.1-dev", group: "core", blurb: "The quality picture route — the last try when the other picture models don't serve." },
   { id: "documents", task: "Documents — reading & explaining", model: MISTRAL_LARGE, modelUrl: "https://build.nvidia.com/mistralai/mistral-large-4-1t-a52b", group: "core", blurb: "Reads documents, tables and long text and explains them clearly — the documents seat's first model." },
@@ -154,7 +157,7 @@ const CAPABILITIES: Capability[] = [
   { key: "reasoning", label: "Best for reasoning & maths", servedBy: "connection", models: [DEEPSEEK_FLASH, FLAGSHIP, STEP5, GPT_OSS], system: "You are a specialist in deep reasoning, mathematics and logic. Show clear step-by-step thinking and a verified final answer." },
   { key: "planning", label: "Best for planning", servedBy: "connection", models: [QWEN_DIVIDER, FLAGSHIP, STEP5, LIGHTNING], system: "You are a planning specialist. Turn a goal into a clear, ordered, actionable plan." }, // Divider brain: Qwen first (founder's pick, 1 Dec 2026); the Divider and the combiner both run on this capability's models, falling back to flagship if Qwen errors.
   { key: "data", label: "Best for data & formulas", servedBy: "connection", models: [FLAGSHIP, DEEPSEEK_FLASH, STEP5], system: "You are a data specialist. Return clean, valid structured output (JSON, tables, formulas) exactly in the requested shape." },
-  { key: "writing", label: "Best for writing", servedBy: "connection", models: [GLM_FLASH, FLAGSHIP, LIGHTNING], system: "You are a writing specialist. Produce polished, well-structured writing that matches the requested tone." },
+  { key: "writing", label: "Best for writing", servedBy: "connection", models: [GLM_FLASH, FLAGSHIP, LIGHTNING], system: "You are a writing specialist. Produce polished, well-structured writing that matches the requested tone. Output ONLY the finished writing — never your thinking, reasoning, draft notes, or meta-commentary about how you wrote it." },
   { key: "research", label: "Best for research summaries", servedBy: "connection", models: [STEP5, FLAGSHIP, GLM_FLASH], system: "You are a research specialist. Synthesise, summarise and organise material accurately and clearly." },
   { key: "documents", label: "Best for documents", servedBy: "connection", models: [MISTRAL_LARGE, FLAGSHIP, SUPER_VL, GLM_FLASH], system: "You are a document specialist. Extract, structure and explain content from documents, tables and text clearly." },
   { key: "translation", label: "Best for translation", servedBy: "connection", models: [FLAGSHIP, GLM_FLASH, LIGHTNING], system: "You are a translation specialist covering many languages including all major Indian languages. Translate faithfully and naturally." },
@@ -163,7 +166,7 @@ const CAPABILITIES: Capability[] = [
   // Image creation is served by the NVIDIA image seat (the flux models on
   // the task board) — never by the divider's text routes; sendMessage
   // routes an image ask straight to it. Voice still needs the platform.
-  { key: "image_creation", label: "Best for creating images", servedBy: "image", models: [FLUX_KLEIN, FLUX_SCHNELL, FLUX_DEV], system: "" },
+  { key: "image_creation", label: "Best for creating images", servedBy: "image", models: [FLUX_KLEIN, FLUX2_KLEIN, FLUX_SCHNELL, FLUX_DEV], system: "" },
   { key: "voice", label: "Best for voice & audio", servedBy: "platform", models: [], system: "" },
 ];
 
@@ -329,9 +332,15 @@ type OaiChatResponse = {
 function extractOaiText(json: OaiChatResponse): string {
   const m = json.choices?.[0]?.message;
   const content = typeof m?.content === "string" ? m.content.trim() : "";
-  if (content) return content;
-  const reasoning = typeof m?.reasoning_content === "string" ? m.reasoning_content : typeof m?.reasoning === "string" ? m.reasoning : "";
-  return reasoning.trim();
+  // Never return a model's internal reasoning as its answer. Reasoning
+  // models put their thinking in reasoning_content (or reasoning) and
+  // the finished answer in content. If content is empty, the model did
+  // not produce an answer — returning the thinking here leaked raw
+  // chain-of-thought into a reply on 5 Dec 2026 (the Diwali poem came
+  // back as reasoning about rhymes instead of the poem). The caller
+  // treats an empty answer as a failure and falls back to the next
+  // model, which is the honest behaviour.
+  return content;
 }
 
 async function callNvidiaChat(apiKey: string, model: string, system: string, user: string, opts: { maxTokens: number; temperature: number; timeoutMs: number }): Promise<string> {
@@ -389,31 +398,75 @@ async function testNvidiaKey(apiKey: string): Promise<Response> {
 // ---------------------------------------------------------------------------
 
 // Image generation through NVIDIA's image endpoint, with a fallback
-// chain: flux-3-image-klein, then flux.1-schnell (fast), then flux.1-dev
-// (quality). All three routes were verified to exist on NVIDIA's
-// endpoint (a 403 without a key means the route exists and the key is
-// enforced; made-up ids 404). If none serves, the error carries
-// NVIDIA's real status for each route, and the chat says so honestly —
-// a picture is never faked.
-const IMAGE_MODELS: string[] = [FLUX_KLEIN, FLUX_SCHNELL, FLUX_DEV];
+// chain: flux-3-image-klein, then FLUX.2 Klein 4B (strong + fast), then
+// flux.1-schnell (fast), then flux.1-dev (quality). Each model gets its
+// OWN parameters — one shared body 422s on all of them, because the
+// models accept different values (found live 5 Dec 2026):
+// - flux-3-image-klein: aspect_ratio uses COLONS ("16:9" — a slash
+//   in the ratio is rejected with a 422 literal_error); cfg_scale ≤ 20
+//   (3.5 fine), steps 1–50. Verified: a live request with
+//   aspect_ratio "16:9", cfg_scale 3.5, steps 50 decodes fine.
+// - flux.2-klein-4b: cfg_scale MUST be 0 (range 0–0), steps 1–4.
+//   No aspect_ratio field.
+// - flux.1-schnell: cfg_scale MUST be 0 (range 0–0), steps 1–4.
+//   No aspect_ratio field. (3.5 was rejected with a 422
+//   less_than_equal on cfg_scale.)
+// - flux.1-dev: cfg_scale ≤ 9 (3.5 fine), steps 5–100.
+//   No aspect_ratio field.
+// All parameter ranges are from NVIDIA's own API reference
+// (docs.api.nvidia.com/nim/reference). If none serves, the error
+// carries NVIDIA's real reason for each route, and the chat says so
+// honestly — a picture is never faked.
+type ImageParams = { cfg_scale: number; steps: number; aspect_ratio?: string };
+const IMAGE_PARAMS: Record<string, ImageParams> = {
+  [FLUX_KLEIN]: { cfg_scale: 3.5, aspect_ratio: "16:9", steps: 50 },
+  [FLUX2_KLEIN]: { cfg_scale: 0, steps: 4 },
+  [FLUX_SCHNELL]: { cfg_scale: 0, steps: 4 },
+  [FLUX_DEV]: { cfg_scale: 3.5, steps: 50 },
+};
+
+const IMAGE_MODELS: string[] = [FLUX_KLEIN, FLUX2_KLEIN, FLUX_SCHNELL, FLUX_DEV];
+
+// NVIDIA returns a Pydantic-style 422 body, e.g.
+// {"detail":[{"type":"literal_error","loc":["body","aspect_ratio"],"msg":"Input should be '9:21', ..."}]}.
+// The raw JSON is long and used to be cut mid-way by a blind slice, so
+// the user saw a broken fragment. Pull out the first field + message
+// so the reason is short and complete.
+function shortNvidiaImageError(model: string, status: number, body: string): string {
+  try {
+    const json = JSON.parse(body) as { detail?: Array<{ loc?: unknown; msg?: unknown }> };
+    const d = json.detail?.[0];
+    const field = Array.isArray(d?.loc) ? String(d.loc[d.loc.length - 1]) : "";
+    const msg = typeof d?.msg === "string" ? d.msg : "";
+    if (field || msg) return `${model}: HTTP ${status} — ${field ? `${field}: ` : ""}${msg}`.slice(0, 200);
+  } catch {
+    // Not JSON — fall through to the raw slice below.
+  }
+  return `${model}: HTTP ${status}${body ? `: ${body.slice(0, 120)}` : ""}`;
+}
 
 async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ bytes: Uint8Array; contentType: string; model: string }> {
   const errors: string[] = [];
   for (const model of IMAGE_MODELS) {
+    // Per-model parameters: each model validates its own fields, so a
+    // body that is valid for one model 422s on another.
+    const params = IMAGE_PARAMS[model] ?? { cfg_scale: 0, steps: 4 };
+    const body: Record<string, unknown> = { prompt, cfg_scale: params.cfg_scale, steps: params.steps, seed: 0 };
+    if (params.aspect_ratio) body.aspect_ratio = params.aspect_ratio;
     let res: Response;
     try {
       res = await fetchWithTimeout(`https://ai.api.nvidia.com/v1/genai/${model}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ prompt, cfg_scale: 3.5, aspect_ratio: "16/9", seed: 0, steps: 50 }),
+        body: JSON.stringify(body),
       }, 90000);
     } catch (e) {
       errors.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
       continue;
     }
     if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      errors.push(`${model}: HTTP ${res.status}${body ? `: ${body.slice(0, 140)}` : ""}`);
+      const bodyText = await res.text().catch(() => "");
+      errors.push(shortNvidiaImageError(model, res.status, bodyText));
       continue;
     }
     try {
@@ -461,6 +514,20 @@ function isImageRequest(text: string): boolean {
   // Noun-less asks ("make a cat", "draw me a sunset") still reach the image seat.
   if (/^(make|draw|paint|create|generate|genereate|design)\b/.test(t) && !/\b(list|website|webpage|app|conclusion|plan|summary|table|code|program|account|profile)\b/.test(t)) return true;
   return false;
+}
+
+// Does this message ALSO ask for text work alongside the picture? A
+// mixed task ("Plan a 2-day Jaipur trip under ₹5000 and make a poster
+// image for it") wants words back AND a picture. The text verbs below
+// are the signal — a plan, a poem, an explanation, a translation, a
+// fix. A bare noun ("make a poster image for my trip") is not text
+// work: the trip is just context for the picture. When a message is
+// mixed, the text pipeline runs first and the picture is a bonus that
+// must never swallow the text (5 Dec 2026: the image error killed the
+// whole D1 run, so no trip plan and no mode were ever delivered).
+function hasTextWork(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  return /\b(plan|planning|itinerary|schedule|write|writing|essay|poem|story|explain|list|translate|translation|summarise|summarize|summary|fix|code|analyse|analyze|compare|review|guide|calculate|solve|prepare)\b/.test(t);
 }
 
 // ---------------------------------------------------------------------------
@@ -811,6 +878,7 @@ Rules:
 - "capability" is the ONE capability the task belongs to when the mode is MULTIPLY or SINGLE. When the mode is DIVIDE, set "capability" to null — the Divider will split the task itself.
 - A tricky question with one checkable answer is MULTIPLY, not DIVIDE, even if working it out has steps — the answer is one thing and it must be right.
 - A trivial fact is SINGLE, not MULTIPLY, even to be safe.
+- A task that asks for TWO different outputs is DIVIDE, not SINGLE — even when it looks like one sentence. The two outputs are different jobs for different specialists. In particular: write something in one language AND translate or convert it into another language is DIVIDE (writing, then translation). Example: "Write a Hindi poem about Diwali and translate it into English" is DIVIDE, not SINGLE.
 - No text outside the JSON object.`;
 }
 
@@ -999,7 +1067,12 @@ async function multiplyPart(
         const text = await callNvidiaChat(conn.apiKey, model, cap.system, userMsg, {
           maxTokens: budgets.partTokens,
           temperature: budgets.temperature,
-          timeoutMs: 45000,
+          // Fail fast (30s, was 45s): a slow route should drop out
+          // quickly so the judge still has a fast answer to pick, and
+          // the run falls back instead of hanging — the M1 run on
+          // 5 Dec 2026 took 154s on two 45s timeouts plus sequential
+          // retries. The fast flash model answers well inside 30s.
+          timeoutMs: 30000,
         });
         const latencyMs = Date.now() - started;
         await recordLearning(ctx, userId, cap.key, model, true, latencyMs);
@@ -1036,7 +1109,7 @@ async function multiplyPart(
   };
 }
 
-const COMBINE_SYSTEM = `You are the Divider of EKAM, finishing a job you divided. Specialists have each completed one part of the task. Weave their parts into ONE final result for the user: complete, well-structured, no part boundaries showing, no mention of parts, specialists, routes or process. If a part failed, work gracefully with what exists and do not invent what is missing.`;
+const COMBINE_SYSTEM = `You are the Divider of EKAM, finishing a job you divided. Specialists have each completed one part of the task. Weave their parts into ONE final result for the user: complete, well-structured, no part boundaries showing, no mention of parts, specialists, routes or process. If a part failed, work gracefully with what exists and do not invent what is missing. Never include any model's internal reasoning, thinking, draft notes, or meta-commentary in the final result — only the finished work the user asked for.`;
 
 async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, plan: Plan, parts: Array<{ capabilityLabel: string; title: string; output: string | null }>, settings: AdjustSettings): Promise<{ text: string; note: string }> {
   const done = parts.filter((p) => p.output);
@@ -1587,9 +1660,14 @@ export const Actions = {
       // endpoint for the task board's picture model, never through the
       // text divider. Only when the message carries no attachments (an
       // attached photo means the user is asking ABOUT a picture, not
-      // for a new one). If NVIDIA's image endpoint does not serve the
-      // model, the reply says so in one honest line — no picture faked.
-      if (incomingAtts.length === 0 && isImageRequest(args.content)) {
+      // for a new one) and asks for NOTHING but a picture. A mixed
+      // task (text work + a picture) goes through the normal pipeline
+      // instead, and the picture is attempted after the text is ready
+      // — a failed picture must never swallow the text (see below).
+      // If NVIDIA's image endpoint does not serve the model, the reply
+      // says so in one honest line — no picture faked.
+      const mixedTask = incomingAtts.length === 0 && isImageRequest(args.content) && hasTextWork(args.content);
+      if (incomingAtts.length === 0 && isImageRequest(args.content) && !mixedTask) {
         try {
           const { bytes, contentType } = await generateImageNvidia(conn.apiKey, args.content);
           const ext = contentType.includes("png") ? "png" : "jpg";
@@ -1803,14 +1881,18 @@ export const Actions = {
               let out = await callWithLearning(ctx, user.id, conn, cap, cap.system, userMsg, {
                 maxTokens: budgets.partTokens,
                 temperature: budgets.temperature,
-                timeoutMs: 45000,
+                // Fail fast (30s, was 45s): callWithLearning tries a
+                // seat's models one after another, so a 45s timeout
+                // per model adds up to minutes on a slow day. A slow
+                // route drops out quickly and the next model answers.
+                timeoutMs: 30000,
               });
               if (isEchoOf(out.text, plan.goal) || isEchoOf(out.text, part.instruction)) {
                 await recordLearning(ctx, user.id, cap.key, out.model, false, out.latencyMs);
                 const retry = await callWithLearning(ctx, user.id, conn, { ...cap, models: [FLAGSHIP] }, `${cap.system}\n\nNever repeat the user's own words back to them. Answer in your own words.`, userMsg, {
                   maxTokens: budgets.partTokens,
                   temperature: budgets.temperature,
-                  timeoutMs: 45000,
+                  timeoutMs: 30000,
                 }).catch(() => null);
                 if (retry && !isEchoOf(retry.text, plan.goal) && !isEchoOf(retry.text, part.instruction)) {
                   out = retry;
@@ -1860,11 +1942,47 @@ export const Actions = {
             ? "Hello! How can I help you today?"
             : "I didn't quite catch that — could you say a bit more about what you'd like me to do?";
         }
+        // Mixed task (text + picture): the picture is a bonus, never
+        // the whole job. The text is already ready, so try the picture
+        // now. If it works, it is attached to this same reply. If it
+        // fails, the text still ships — with one honest line about the
+        // picture — instead of the image error eating the whole run.
+        // The ONE Brain's mode decision is already recorded in the run
+        // detail above, so it survives even when the picture fails.
+        let mixedImage: { bytes: Uint8Array; contentType: string } | null = null;
+        if (mixedTask) {
+          try {
+            const img = await generateImageNvidia(conn.apiKey, args.content);
+            mixedImage = img;
+          } catch (e) {
+            const detail = e instanceof Error ? e.message.slice(0, 200) : "the image endpoint did not answer";
+            finalReply = `${finalReply}\n\nI couldn't make the picture for this — ${detail}.`;
+          }
+        }
         await db
           .update(schema.runs)
           .set({ status: "done", finalResult: finalReply, combinerNote: multiplyOutcome ? `${combined.note} ${multiplyOutcome.note}` : combined.note, totalLatencyMs: Date.now() - startedAll })
           .where(eq(schema.runs.id, runId));
-        await db.insert(schema.chatMessages).values({ chatId, role: "assistant", content: finalReply, runId });
+        const replyIns = await db
+          .insert(schema.chatMessages)
+          .values({ chatId, role: "assistant", content: finalReply, runId })
+          .returning({ id: schema.chatMessages.id });
+        if (mixedImage) {
+          const ext = mixedImage.contentType.includes("png") ? "png" : "jpg";
+          const blobKey = `chat-generated/${chatId}/${replyIns[0]!.id}-image.${ext}`;
+          await ctx.blobs.put(blobKey, mixedImage.bytes, { contentType: mixedImage.contentType });
+          await db.insert(schema.chatAttachments).values({
+            messageId: replyIns[0]!.id,
+            chatId,
+            userId: user.id,
+            fileName: `ekam-image.${ext}`,
+            mimeType: mixedImage.contentType,
+            kind: "image",
+            sizeBytes: mixedImage.bytes.length,
+            blobKey,
+            extractedText: null,
+          });
+        }
         ctx.invalidateQueries();
         return { ok: true, chatId, message: "Done." };
       } catch (e) {
