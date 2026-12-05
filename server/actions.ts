@@ -765,6 +765,277 @@ async function divideTask(ctx: Ctx, userId: number, conn: NvidiaConn, task: stri
   };
 }
 
+// ---------------------------------------------------------------------------
+// The ONE Brain — one brain that decides, per task, whether EKAM should
+// DIVIDE the work or MULTIPLY it (founder's direction, 5 Dec 2026).
+// ONE single brain, not two: the flagship (Nemotron 3 Ultra) is both the
+// mode-decider and the judge. Qwen keeps dividing when the mode is
+// DIVIDE. The ONE Brain runs on the visitor's key through the same
+// callWithLearning helper as everything else — no keys or endpoints
+// are hardcoded here.
+// ---------------------------------------------------------------------------
+
+type OneBrainMode = "MULTIPLY" | "DIVIDE" | "SINGLE";
+
+type OneBrainDecision = { mode: OneBrainMode; capability: string | null; reason: string };
+
+// The ONE Brain's seat: the flagship only. Its learning record is never
+// written (the mode and judge calls are internal brain calls, not
+// specialist parts), so the flagship is always the model that answers.
+const ONE_BRAIN_CAP: Capability = {
+  key: "one_brain",
+  label: "ONE Brain — divide or multiply",
+  servedBy: "connection",
+  models: [FLAGSHIP],
+  system: "",
+};
+
+function oneBrainSystem(allowedKeys: string[]): string {
+  const capList = allowedKeys
+    .map((k) => {
+      const c = CAP_BY_KEY.get(k);
+      return c ? `${k} (${c.label})` : k;
+    })
+    .join(", ");
+  return `You are the ONE Brain of EKAM, a small elite team of AI specialists. Your ONLY job is to decide, for one task, how EKAM should work on it. You never do any part of the work yourself and you never write the final answer.
+
+Capabilities the task may belong to: ${capList}.
+
+Decide exactly ONE mode:
+- MULTIPLY — this is ONE question whose answer matters most, so the SAME part should go to several models and the best answer picked. Use it when the user asks for the BEST, or the question is tricky with one checkable answer, or the decision is high-stakes.
+- DIVIDE — the task splits into DIFFERENT jobs for different specialists.
+- SINGLE — one trivial ask, one model is enough: a greeting, a simple fact, one small job. Never MULTIPLY a greeting or a simple fact. When in doubt between MULTIPLY and SINGLE, choose SINGLE.
+
+Rules:
+- Answer with ONLY a JSON object: {"mode": "<MULTIPLY or DIVIDE or SINGLE>", "capability": "<one capability key from the list above, or null>", "reason": "<one short sentence>"}
+- "capability" is the ONE capability the task belongs to when the mode is MULTIPLY or SINGLE. When the mode is DIVIDE, set "capability" to null — the Divider will split the task itself.
+- A tricky question with one checkable answer is MULTIPLY, not DIVIDE, even if working it out has steps — the answer is one thing and it must be right.
+- A trivial fact is SINGLE, not MULTIPLY, even to be safe.
+- No text outside the JSON object.`;
+}
+
+function validateMode(raw: unknown, allowedKeys: string[]): OneBrainDecision | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const obj = raw as { mode?: unknown; capability?: unknown; reason?: unknown };
+  const mode = typeof obj.mode === "string" ? obj.mode.trim().toUpperCase() : "";
+  if (mode !== "MULTIPLY" && mode !== "DIVIDE" && mode !== "SINGLE") return null;
+  let capability: string | null = null;
+  if (mode === "DIVIDE") {
+    capability = null;
+  } else {
+    if (typeof obj.capability !== "string" || !allowedKeys.includes(obj.capability)) return null;
+    capability = obj.capability;
+  }
+  return {
+    mode,
+    capability,
+    reason: typeof obj.reason === "string" && obj.reason.trim() ? obj.reason.trim().slice(0, 200) : "",
+  };
+}
+
+function parseModeText(text: string, allowedKeys: string[]): OneBrainDecision | null {
+  let cleaned = text.trim();
+  const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence?.[1]) cleaned = fence[1].trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start >= 0 && end > start) cleaned = cleaned.slice(start, end + 1);
+  try {
+    return validateMode(JSON.parse(cleaned), allowedKeys);
+  } catch {
+    return null;
+  }
+}
+
+async function decideOneBrainMode(
+  ctx: Ctx,
+  userId: number,
+  conn: NvidiaConn,
+  task: string,
+  settings: AdjustSettings,
+): Promise<{ decision: OneBrainDecision; note: string }> {
+  const allowedKeys = settings.seats;
+  const system = oneBrainSystem(allowedKeys);
+  const user = `Task to decide:\n\n${task}`;
+  const opts = { maxTokens: 300, temperature: 0.2, timeoutMs: 30000 };
+
+  const first = await callWithLearning(ctx, userId, conn, ONE_BRAIN_CAP, system, user, opts).catch(() => null);
+  if (first) {
+    const decision = parseModeText(first.text, allowedKeys);
+    if (decision) {
+      return {
+        decision,
+        note: `ONE Brain via ${routeLabelFor(first.model)} in ${(first.latencyMs / 1000).toFixed(1)}s: ${decision.mode}${decision.reason ? ` — ${decision.reason}` : ""}.`,
+      };
+    }
+  }
+
+  const repair = await callWithLearning(
+    ctx,
+    userId,
+    conn,
+    ONE_BRAIN_CAP,
+    system,
+    `${user}\n\nYour previous answer was not valid. Answer again with ONLY the JSON object in the exact contract: {"mode": "<MULTIPLY or DIVIDE or SINGLE>", "capability": "<one of: ${allowedKeys.join(", ")}> or null>", "reason": "<one short sentence>"}. For DIVIDE, capability is null.`,
+    { ...opts, temperature: 0.1 },
+  ).catch(() => null);
+  if (repair) {
+    const repaired = parseModeText(repair.text, allowedKeys);
+    if (repaired) {
+      return {
+        decision: repaired,
+        note: `ONE Brain via ${routeLabelFor(repair.model)} in ${(repair.latencyMs / 1000).toFixed(1)}s: ${repaired.mode}${repaired.reason ? ` — ${repaired.reason}` : ""} (decision repaired once by the validator).`,
+      };
+    }
+  }
+
+  // Safe fallback: DIVIDE — the current behaviour. Qwen divides as today.
+  return {
+    decision: { mode: "DIVIDE", capability: null, reason: "" },
+    note: "The ONE Brain's decision could not be read, so EKAM divided the task as usual.",
+  };
+}
+
+const JUDGE_SYSTEM = `You are the ONE Brain of EKAM, judging answers. Several models answered the SAME question. Pick the single best answer. Judge on correctness first, then completeness, then clarity. Do not invent anything and do not change the wording of the answer you pick.
+
+Answer with ONLY a JSON object: {"best": <the number of the best answer>, "why": "<one short sentence>"}.
+No text outside the JSON object.`;
+
+function validateJudge(raw: unknown, count: number): { best: number; why: string } | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const obj = raw as { best?: unknown; why?: unknown };
+  const best = typeof obj.best === "number" && Number.isInteger(obj.best) ? obj.best : -1;
+  if (best < 1 || best > count) return null;
+  return { best, why: typeof obj.why === "string" ? obj.why.trim().slice(0, 200) : "" };
+}
+
+function parseJudgeText(text: string, count: number): { best: number; why: string } | null {
+  let cleaned = text.trim();
+  const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence?.[1]) cleaned = fence[1].trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start >= 0 && end > start) cleaned = cleaned.slice(start, end + 1);
+  try {
+    return validateJudge(JSON.parse(cleaned), count);
+  } catch {
+    return null;
+  }
+}
+
+async function judgeMultiply(
+  ctx: Ctx,
+  userId: number,
+  conn: NvidiaConn,
+  task: string,
+  candidates: Array<{ model: string; output: string }>,
+  settings: AdjustSettings,
+): Promise<{ bestIndex: number; note: string }> {
+  const numbered = candidates.map((c, i) => `--- Answer ${i + 1} ---\n${c.output}`).join("\n\n");
+  const user = `Question:\n${task}\n\nCandidate answers:\n\n${numbered}\n\nPick the single best answer.`;
+  const opts = { maxTokens: 300, temperature: 0.2, timeoutMs: 30000 };
+
+  const first = await callWithLearning(ctx, userId, conn, ONE_BRAIN_CAP, JUDGE_SYSTEM, user, opts).catch(() => null);
+  if (first) {
+    const picked = parseJudgeText(first.text, candidates.length);
+    if (picked) {
+      return {
+        bestIndex: picked.best - 1,
+        note: `ONE Brain judged ${candidates.length} answers via ${routeLabelFor(first.model)} in ${(first.latencyMs / 1000).toFixed(1)}s and picked answer ${picked.best}${picked.why ? ` — ${picked.why}` : ""}.`,
+      };
+    }
+  }
+
+  const repair = await callWithLearning(
+    ctx,
+    userId,
+    conn,
+    ONE_BRAIN_CAP,
+    JUDGE_SYSTEM,
+    `${user}\n\nYour previous answer was not valid. Answer again with ONLY the JSON object in the exact contract: {"best": <a number from 1 to ${candidates.length}>, "why": "<one short sentence>"}.`,
+    { ...opts, temperature: 0.1 },
+  ).catch(() => null);
+  if (repair) {
+    const repaired = parseJudgeText(repair.text, candidates.length);
+    if (repaired) {
+      return {
+        bestIndex: repaired.best - 1,
+        note: `ONE Brain judged ${candidates.length} answers via ${routeLabelFor(repair.model)} in ${(repair.latencyMs / 1000).toFixed(1)}s and picked answer ${repaired.best}${repaired.why ? ` — ${repaired.why}` : ""} (judgement repaired once by the validator).`,
+      };
+    }
+  }
+
+  // Safe fallback: the first candidate — the best-first model's answer.
+  return {
+    bestIndex: 0,
+    note: `The ONE Brain's judgement could not be read, so EKAM used the first answer (${routeLabelFor(candidates[0]!.model)}).`,
+  };
+}
+
+// How many models the SAME part is sent to when the ONE Brain says
+// MULTIPLY. Three gives the judge a real choice without tripling the
+// wait; the capability's own list is best-first, so the first three
+// are its best three.
+const MULTIPLY_COUNT = 3;
+
+async function multiplyPart(
+  ctx: Ctx,
+  userId: number,
+  conn: NvidiaConn,
+  cap: Capability,
+  goal: string,
+  instruction: string,
+  attachmentContext: string,
+  settings: AdjustSettings,
+): Promise<{ text: string; model: string; latencyMs: number; note: string; tried: number; succeeded: number }> {
+  const budgets = budgetsFor(settings);
+  const models = cap.models.slice(0, MULTIPLY_COUNT);
+  const userMsg = `${instruction.trim() === goal.trim() ? goal : `Goal: ${goal}\n\nYour part: ${instruction}`}${attachmentContext ? `\n\nMaterial the user attached to this message (read by the system from their files — use what applies to your part):\n${attachmentContext.slice(0, 6000)}` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}`;
+
+  const candidates = await Promise.all(
+    models.map(async (model) => {
+      const started = Date.now();
+      try {
+        const text = await callNvidiaChat(conn.apiKey, model, cap.system, userMsg, {
+          maxTokens: budgets.partTokens,
+          temperature: budgets.temperature,
+          timeoutMs: 45000,
+        });
+        const latencyMs = Date.now() - started;
+        await recordLearning(ctx, userId, cap.key, model, true, latencyMs);
+        return { model, output: text, latencyMs };
+      } catch {
+        await recordLearning(ctx, userId, cap.key, model, false, 0);
+        return null;
+      }
+    }),
+  );
+  const done = candidates.filter((c): c is { model: string; output: string; latencyMs: number } => c !== null);
+  if (done.length === 0) {
+    throw new Error("Every model failed to answer the multiplied part.");
+  }
+  if (done.length === 1) {
+    return {
+      text: done[0]!.output,
+      model: done[0]!.model,
+      latencyMs: done[0]!.latencyMs,
+      note: `ONE Brain sent this part to ${models.length} models, but only ${routeLabelFor(done[0]!.model)} answered, so its answer stands.`,
+      tried: models.length,
+      succeeded: 1,
+    };
+  }
+  const judged = await judgeMultiply(ctx, userId, conn, instruction, done.map((d) => ({ model: d.model, output: d.output })), settings);
+  const winner = done[judged.bestIndex]!;
+  return {
+    text: winner.output,
+    model: winner.model,
+    latencyMs: winner.latencyMs,
+    note: `ONE Brain sent this part to ${done.length} models and judged the best answer. ${judged.note}`,
+    tried: models.length,
+    succeeded: done.length,
+  };
+}
+
 const COMBINE_SYSTEM = `You are the Divider of EKAM, finishing a job you divided. Specialists have each completed one part of the task. Weave their parts into ONE final result for the user: complete, well-structured, no part boundaries showing, no mention of parts, specialists, routes or process. If a part failed, work gracefully with what exists and do not invent what is missing.`;
 
 async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, plan: Plan, parts: Array<{ capabilityLabel: string; title: string; output: string | null }>, settings: AdjustSettings): Promise<{ text: string; note: string }> {
@@ -1448,12 +1719,44 @@ export const Actions = {
       };
 
       try {
-        // 1. Divide (or answer directly, on the fast path). The engine
-        //    sees the attachment context as source material.
-        const { plan, note } = await divideTask(ctx, user.id, conn, taskForEngine, settings);
+        // 0. ONE Brain decides MULTIPLY / DIVIDE / SINGLE (flagship).
+        //    It falls back to DIVIDE — the current behaviour — if the
+        //    decision could not be read. The engine sees the
+        //    attachment context as source material.
+        const modeDecision = await decideOneBrainMode(ctx, user.id, conn, taskForEngine, settings);
+        const modeNote = modeDecision.note;
+
+        // 1. Divide (or answer directly, on the fast path) — or build
+        //    the one part the ONE Brain named for MULTIPLY / SINGLE.
+        let plan: Plan;
+        let dividerNote: string;
+        let multiplyOutcome: { text: string; model: string; latencyMs: number; note: string } | null = null;
+        if (modeDecision.decision.mode === "MULTIPLY" && modeDecision.decision.capability) {
+          const cap = CAP_BY_KEY.get(modeDecision.decision.capability)!;
+          const goal = taskForEngine.trim().slice(0, 300) || "Complete the task";
+          plan = { goal, parts: [{ capability: cap.key, title: "Answer", instruction: taskForEngine }] };
+          dividerNote = `${modeNote} ${settingsSummaryLine(settings)}`;
+          // Run the SAME part on three models; the ONE Brain judges the
+          // best. If multiplying fails outright, fall through to the
+          // normal one-part dispatch below instead of failing the run.
+          try {
+            multiplyOutcome = await multiplyPart(ctx, user.id, conn, cap, goal, taskForEngine, attachmentContext, settings);
+          } catch {
+            multiplyOutcome = null;
+          }
+        } else if (modeDecision.decision.mode === "SINGLE" && modeDecision.decision.capability) {
+          const goal = taskForEngine.trim().slice(0, 300) || "Complete the task";
+          plan = { goal, parts: [{ capability: modeDecision.decision.capability, title: "Answer", instruction: taskForEngine }] };
+          dividerNote = `${modeNote} ${settingsSummaryLine(settings)}`;
+        } else {
+          // DIVIDE (or fallback): Qwen divides as today.
+          const divided = await divideTask(ctx, user.id, conn, taskForEngine, settings);
+          plan = divided.plan;
+          dividerNote = `${modeNote} ${divided.note} ${settingsSummaryLine(settings)}`;
+        }
         await db
           .update(schema.runs)
-          .set({ goal: plan.goal, planJson: JSON.stringify(plan), dividerNote: `${note} ${settingsSummaryLine(settings)}` })
+          .set({ goal: plan.goal, planJson: JSON.stringify(plan), dividerNote })
           .where(eq(schema.runs.id, runId));
 
         const partRows: Array<{ id: number; cap: Capability; part: PlanPart }> = [];
@@ -1484,6 +1787,16 @@ export const Actions = {
         };
         const results = await Promise.all(
           partRows.map(async ({ id, cap, part }) => {
+            if (multiplyOutcome) {
+              // MULTIPLY already ran for this single part — the ONE
+              // Brain judged the best answer. Record it like a normal
+              // dispatch would and use it as this part's output.
+              await db
+                .update(schema.runParts)
+                .set({ status: "done", output: multiplyOutcome.text, routeLabel: routeLabelFor(multiplyOutcome.model), latencyMs: multiplyOutcome.latencyMs })
+                .where(eq(schema.runParts.id, id));
+              return { capabilityLabel: cap.label, title: part.title, output: multiplyOutcome.text as string | null };
+            }
             const taskOnce = part.instruction.trim() === plan.goal.trim() ? plan.goal : `Goal: ${plan.goal}\n\nYour part: ${part.instruction}`;
             const userMsg = `${taskOnce}${attachmentContext ? `\n\nMaterial the user attached to this message (read by the system from their files — use what applies to your part):\n${attachmentContext.slice(0, 6000)}` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}`;
             try {
@@ -1549,7 +1862,7 @@ export const Actions = {
         }
         await db
           .update(schema.runs)
-          .set({ status: "done", finalResult: finalReply, combinerNote: combined.note, totalLatencyMs: Date.now() - startedAll })
+          .set({ status: "done", finalResult: finalReply, combinerNote: multiplyOutcome ? `${combined.note} ${multiplyOutcome.note}` : combined.note, totalLatencyMs: Date.now() - startedAll })
           .where(eq(schema.runs.id, runId));
         await db.insert(schema.chatMessages).values({ chatId, role: "assistant", content: finalReply, runId });
         ctx.invalidateQueries();
