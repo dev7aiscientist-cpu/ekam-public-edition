@@ -158,7 +158,7 @@ const CAPABILITIES: Capability[] = [
   { key: "planning", label: "Best for planning", servedBy: "connection", models: [QWEN_DIVIDER, FLAGSHIP, STEP5, LIGHTNING], system: "You are a planning specialist. Turn a goal into a clear, ordered, actionable plan." }, // Divider brain: Qwen first (founder's pick, 1 Dec 2026); the Divider and the combiner both run on this capability's models, falling back to flagship if Qwen errors.
   { key: "data", label: "Best for data & formulas", servedBy: "connection", models: [FLAGSHIP, DEEPSEEK_FLASH, STEP5], system: "You are a data specialist. Return clean, valid structured output (JSON, tables, formulas) exactly in the requested shape." },
   { key: "writing", label: "Best for writing", servedBy: "connection", models: [GLM_FLASH, FLAGSHIP, LIGHTNING], system: "You are a writing specialist. Produce polished, well-structured writing that matches the requested tone. Output ONLY the finished writing — never your thinking, reasoning, draft notes, or meta-commentary about how you wrote it." },
-  { key: "research", label: "Best for research summaries", servedBy: "connection", models: [STEP5, FLAGSHIP, GLM_FLASH], system: "You are a research specialist. Synthesise, summarise and organise material accurately and clearly." },
+  { key: "research", label: "Best for research summaries", servedBy: "connection", models: [LIGHTNING, GLM_FLASH, FLAGSHIP, STEP5], system: "You are a research specialist. Synthesise, summarise and organise material accurately and clearly." }, // Fast models first (5 Dec 2026: the old order [STEP5, FLAGSHIP, GLM] timed out on every route for M1 — the two flagships are too slow to answer a multiplied part inside 30s, so the fast Lightning + GLM lead and the flagships are the strong backup).
   { key: "documents", label: "Best for documents", servedBy: "connection", models: [MISTRAL_LARGE, FLAGSHIP, SUPER_VL, GLM_FLASH], system: "You are a document specialist. Extract, structure and explain content from documents, tables and text clearly." },
   { key: "translation", label: "Best for translation", servedBy: "connection", models: [FLAGSHIP, GLM_FLASH, LIGHTNING], system: "You are a translation specialist covering many languages including all major Indian languages. Translate faithfully and naturally." },
   { key: "general", label: "Best for everyday questions", servedBy: "connection", models: [GEMMA4, LIGHTNING, FLAGSHIP, GPT_OSS], system: "You are a fast, helpful general assistant. Answer concisely and directly, in your own words. Greet back warmly when the user greets you — never repeat the user's own words back to them." },
@@ -401,28 +401,39 @@ async function testNvidiaKey(apiKey: string): Promise<Response> {
 // chain: flux-3-image-klein, then FLUX.2 Klein 4B (strong + fast), then
 // flux.1-schnell (fast), then flux.1-dev (quality). Each model gets its
 // OWN parameters — one shared body 422s on all of them, because the
-// models accept different values (found live 5 Dec 2026):
-// - flux-3-image-klein: aspect_ratio uses COLONS ("16:9" — a slash
-//   in the ratio is rejected with a 422 literal_error); cfg_scale ≤ 20
-//   (3.5 fine), steps 1–50. Verified: a live request with
-//   aspect_ratio "16:9", cfg_scale 3.5, steps 50 decodes fine.
-// - flux.2-klein-4b: cfg_scale MUST be 0 (range 0–0), steps 1–4.
-//   No aspect_ratio field.
-// - flux.1-schnell: cfg_scale MUST be 0 (range 0–0), steps 1–4.
-//   No aspect_ratio field. (3.5 was rejected with a 422
-//   less_than_equal on cfg_scale.)
-// - flux.1-dev: cfg_scale ≤ 9 (3.5 fine), steps 5–100.
-//   No aspect_ratio field.
-// All parameter ranges are from NVIDIA's own API reference
-// (docs.api.nvidia.com/nim/reference). If none serves, the error
-// carries NVIDIA's real reason for each route, and the chat says so
-// honestly — a picture is never faked.
-type ImageParams = { cfg_scale: number; steps: number; aspect_ratio?: string };
+// models accept different values. Parameter ranges are verified against
+// NVIDIA's OWN API reference (docs.api.nvidia.com/nim/reference,
+// crawled 5 Dec 2026) plus the live re-test of 5 Dec 2026:
+// - flux-3-image-klein: NO aspect_ratio field exists in the API schema
+//   at all — sending it (any value, "16/9" or "16:9") 422s with a
+//   literal_error. Send width/height instead: only 1024 is supported
+//   for each. cfg_scale ≤ 20 (3.5 is the default), steps 1–50 (50 is
+//   the default). Source: docs.api.nvidia.com/nim/reference/
+//   black-forest-labs-flux-3-image-klein-infer.
+// - flux.2-klein-4b: cfg_scale MUST be ≥ 1 (default 1). The API
+//   reference page says 0–0, but the live re-test of 5 Dec 2026
+//   PROVED cfg_scale 0 is rejected as "below the allowed minimum",
+//   and an independent live probe (2026-10-17) confirms guidance
+//   ≥ 1, default 1. Trust the live endpoint, not the stale doc.
+//   steps 1–4 (4 is the default). width/height only 1024. Source:
+//   live 422 + pi-nvidia-nim-provider live probe; API reference
+//   docs.api.nvidia.com/nim/reference/black-forest-labs-flux_2-
+//   klein-4b-infer (steps/width/height).
+// - flux.1-schnell: cfg_scale 0 to 0 (MUST be 0), steps 1–4 (4 is
+//   the default), width/height only 1024. Source: docs.api.nvidia.
+//   com/nim/reference/black-forest-labs-flux_1-schnell-infer.
+// - flux.1-dev: cfg_scale ≤ 9 (3.5 is fine, 5 is the default),
+//   steps 5–100 (50 is the default), width/height only 1024.
+//   Source: docs.api.nvidia.com/nim/reference/black-forest-labs-
+//   flux_1-dev-infer.
+// If none serves, the error carries NVIDIA's real reason for each
+// route, and the chat says so honestly — a picture is never faked.
+type ImageParams = { cfg_scale: number; steps: number; width: number; height: number };
 const IMAGE_PARAMS: Record<string, ImageParams> = {
-  [FLUX_KLEIN]: { cfg_scale: 3.5, aspect_ratio: "16:9", steps: 50 },
-  [FLUX2_KLEIN]: { cfg_scale: 0, steps: 4 },
-  [FLUX_SCHNELL]: { cfg_scale: 0, steps: 4 },
-  [FLUX_DEV]: { cfg_scale: 3.5, steps: 50 },
+  [FLUX_KLEIN]: { cfg_scale: 3.5, steps: 50, width: 1024, height: 1024 },
+  [FLUX2_KLEIN]: { cfg_scale: 1, steps: 4, width: 1024, height: 1024 },
+  [FLUX_SCHNELL]: { cfg_scale: 0, steps: 4, width: 1024, height: 1024 },
+  [FLUX_DEV]: { cfg_scale: 3.5, steps: 50, width: 1024, height: 1024 },
 };
 
 const IMAGE_MODELS: string[] = [FLUX_KLEIN, FLUX2_KLEIN, FLUX_SCHNELL, FLUX_DEV];
@@ -449,10 +460,12 @@ async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ by
   const errors: string[] = [];
   for (const model of IMAGE_MODELS) {
     // Per-model parameters: each model validates its own fields, so a
-    // body that is valid for one model 422s on another.
-    const params = IMAGE_PARAMS[model] ?? { cfg_scale: 0, steps: 4 };
-    const body: Record<string, unknown> = { prompt, cfg_scale: params.cfg_scale, steps: params.steps, seed: 0 };
-    if (params.aspect_ratio) body.aspect_ratio = params.aspect_ratio;
+    // body that is valid for one model 422s on another. Width/height
+    // are sent explicitly (only 1024 is supported for every model in
+    // this chain). aspect_ratio is NEVER sent — it is not a field in
+    // any of these models' API schemas, and sending it 422s.
+    const params = IMAGE_PARAMS[model] ?? { cfg_scale: 0, steps: 4, width: 1024, height: 1024 };
+    const body: Record<string, unknown> = { prompt, cfg_scale: params.cfg_scale, steps: params.steps, seed: 0, width: params.width, height: params.height };
     let res: Response;
     try {
       res = await fetchWithTimeout(`https://ai.api.nvidia.com/v1/genai/${model}`, {
@@ -871,14 +884,18 @@ Capabilities the task may belong to: ${capList}.
 Decide exactly ONE mode:
 - MULTIPLY — this is ONE question whose answer matters most, so the SAME part should go to several models and the best answer picked. Use it when the user asks for the BEST, or the question is tricky with one checkable answer, or the decision is high-stakes.
 - DIVIDE — the task splits into DIFFERENT jobs for different specialists.
-- SINGLE — one trivial ask, one model is enough: a greeting, a simple fact, one small job. Never MULTIPLY a greeting or a simple fact. When in doubt between MULTIPLY and SINGLE, choose SINGLE.
+- SINGLE — one trivial ask, one model is enough: a greeting, a simple fact, one small job. Never MULTIPLY a greeting or a simple fact.
 
 Rules:
 - Answer with ONLY a JSON object: {"mode": "<MULTIPLY or DIVIDE or SINGLE>", "capability": "<one capability key from the list above, or null>", "reason": "<one short sentence>"}
 - "capability" is the ONE capability the task belongs to when the mode is MULTIPLY or SINGLE. When the mode is DIVIDE, set "capability" to null — the Divider will split the task itself.
 - A tricky question with one checkable answer is MULTIPLY, not DIVIDE, even if working it out has steps — the answer is one thing and it must be right.
-- A trivial fact is SINGLE, not MULTIPLY, even to be safe.
+- A question that needs a CALCULATION or a worked-out answer with ONE exact right answer is MULTIPLY, not SINGLE — even if the arithmetic looks simple. A wrong number is a real failure, so send it to several models and pick the right one. Example: a train-speed or distance problem is MULTIPLY, not SINGLE.
+- If the user asks for the BEST way, BEST answer, or BEST option — or the decision affects their future (exams, career, money) — it is MULTIPLY, never SINGLE. A "best" question is high-stakes by definition. Example: "the best way to prepare for JEE in 60 days" is MULTIPLY.
+- A task with two distinct STEPS is DIVIDE, not SINGLE — even if it ends in one output. If one specialist must examine or analyse something first and a different specialist must fix, change, or build it after, that is DIVIDE. Example: "Look at this code, find the bug, then fix it" is DIVIDE (diagnose, then fix).
+- A trivial fact is SINGLE, not MULTIPLY, even to be safe. A greeting is SINGLE. A single small translation is SINGLE.
 - A task that asks for TWO different outputs is DIVIDE, not SINGLE — even when it looks like one sentence. The two outputs are different jobs for different specialists. In particular: write something in one language AND translate or convert it into another language is DIVIDE (writing, then translation). Example: "Write a Hindi poem about Diwali and translate it into English" is DIVIDE, not SINGLE.
+- When in doubt between MULTIPLY and SINGLE, ask: does a wrong answer matter? If a wrong number, a wrong best pick, or a wrong fix would matter, choose MULTIPLY. Only choose SINGLE when a wrong answer would not matter — a greeting, a fact you could look up, one small job with no stakes.
 - No text outside the JSON object.`;
 }
 
