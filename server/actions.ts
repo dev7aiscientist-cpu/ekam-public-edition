@@ -463,9 +463,11 @@ async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ by
     // body that is valid for one model 422s on another. Width/height
     // are sent explicitly (only 1024 is supported for every model in
     // this chain). aspect_ratio is NEVER sent — it is not a field in
-    // any of these models' API schemas, and sending it 422s.
+    // any of these models' API schemas, and sending it 422s. seed is
+    // NEVER sent either — NVIDIA's FLUX schemas reject it with
+    // "seed: Extra inputs are not permitted" (fixed 7 Dec 2026).
     const params = IMAGE_PARAMS[model] ?? { cfg_scale: 0, steps: 4, width: 1024, height: 1024 };
-    const body: Record<string, unknown> = { prompt, cfg_scale: params.cfg_scale, steps: params.steps, seed: 0, width: params.width, height: params.height };
+    const body: Record<string, unknown> = { prompt, cfg_scale: params.cfg_scale, steps: params.steps, width: params.width, height: params.height };
     let res: Response;
     try {
       res = await fetchWithTimeout(`https://ai.api.nvidia.com/v1/genai/${model}`, {
