@@ -5,25 +5,23 @@
 //
 // ONE KEY, BEST MODEL PER JOB (founder's direction, 2 Dec 2026 —
 // "not only nvidia we want best models"): EKAM Public runs on ONE
-// thing — the visitor's own NVIDIA API key (build.nvidia.com / NIM),
-// which unlocks the whole NVIDIA catalogue. The team is the BEST model
-// for each job, picked from the whole catalogue, whatever lab made it —
-// NVIDIA's own Nemotron family and the other strong models NVIDIA
-// hosts. Developer setup is a TASK BOARD: one section per task, each
-// naming the catalogue model chosen for that task, a "Paste the API key
-// for this task" blank, and a shortcut link to that model's own page on
-// build.nvidia.com. The key is a single per-user connection: saving it
-// in ANY section stores it once (after ONE real authenticated test call
-// to the NVIDIA API), and every section then shows Connected (last4).
-// Model names live only in Developer setup — the chat and the Adjust
-// seats show capability labels only.
+// thing — the HOUSE NVIDIA API key (build.nvidia.com / NIM), set once
+// by the founder in the server environment (NVIDIA_API_KEY). No visitor
+// pastes a key any more (finalise, 9 Dec 2026 — all paste sections
+// removed). The key unlocks the whole NVIDIA catalogue. The team is the
+// BEST model for each job, picked from the whole catalogue, whatever lab
+// made it — NVIDIA's own Nemotron family and the other strong models
+// NVIDIA hosts. Model names live only in the server — the chat, the team
+// columns and the Adjust seats show capability labels only.
 //
 // The workspace is a simple chat. Behind it the engine works invisibly
 // on the NVIDIA NIM API (https://integrate.api.nvidia.com/v1) with the
-// visitor's one key: the Qwen model divides and combines first
-// (founder's pick, 1 Dec 2026 — bench 67/72), the vision model sees
-// images, and each capability routes to its chosen model — best first —
-// with the flagship family as fallback.
+// house key: the ONE Brain decides per task whether to DIVIDE, MULTIPLY
+// or answer SINGLE (founder's direction, 5 Dec 2026 — bench 9/10; one
+// brain does everything, confirmed 9 Dec 2026). The Qwen model divides
+// and combines first (founder's pick, 1 Dec 2026 — bench 67/72), the
+// vision model sees images, and each capability routes to its chosen
+// model — best first — with the flagship family as fallback.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { and, asc, desc, eq } from "drizzle-orm";
@@ -300,8 +298,22 @@ async function userForToken(ctx: Ctx, token: string | undefined): Promise<{ id: 
 
 type NvidiaConn = { apiKey: string; last4: string };
 
-// The user's ONE NVIDIA connection. Rows stored for providers removed in
-// the NVIDIA-only rebuild are simply never read — they stay inert.
+// The HOUSE key (finalise, 9 Dec 2026): one NVIDIA key, set once by the
+// founder in the server environment (Render dashboard → Environment →
+// NVIDIA_API_KEY), serves every visitor — nobody pastes a key any more.
+// The free tier has no persistent disk, so a key kept in the database
+// would be wiped on every redeploy; the env var is the only place it
+// survives. Returns null when the founder has not set it yet.
+function houseConn(): NvidiaConn | null {
+  const key = (process.env.NVIDIA_API_KEY ?? "").trim();
+  if (!key || /\s/.test(key) || key.length < 10) return null;
+  return { apiKey: key, last4: key.slice(-4) };
+}
+
+// The NVIDIA connection for one visitor: their own saved key if they
+// ever saved one, otherwise the house key. Rows stored for providers
+// removed in the NVIDIA-only rebuild are simply never read — they stay
+// inert.
 async function nvidiaConnFor(ctx: Ctx, userId: number): Promise<NvidiaConn | null> {
   const db = ctx.db<typeof schema>();
   const rows = await db
@@ -310,7 +322,8 @@ async function nvidiaConnFor(ctx: Ctx, userId: number): Promise<NvidiaConn | nul
     .where(and(eq(schema.connections.userId, userId), eq(schema.connections.provider, "nvidia")))
     .limit(1);
   const row = rows[0];
-  return row ? { apiKey: row.apiKey, last4: row.last4 } : null;
+  if (row) return { apiKey: row.apiKey, last4: row.last4 };
+  return houseConn();
 }
 
 // Can this capability seat work at all right now? Text and image seats
@@ -1646,7 +1659,7 @@ export const Actions = {
       }
       const conn = await nvidiaConnFor(ctx, user.id);
       if (!conn) {
-        return { ok: false, chatId: args.chatId, message: "Add your NVIDIA key in Developer setup and EKAM is ready to work." };
+        return { ok: false, chatId: args.chatId, message: "EKAM's house key isn't connected yet — the founder needs to add it in the site's server settings first. No key is needed from you." };
       }
       const db = ctx.db<typeof schema>();
       const titleSource = args.content || incomingAtts[0]?.fileName || "New chat";
