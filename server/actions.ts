@@ -381,13 +381,61 @@ async function userForToken(ctx: Ctx, token: string | undefined): Promise<{ id: 
 
 type NvidiaConn = { apiKey: string; last4: string };
 
-// The HOUSE key (finalise, 9 Dec 2026): one NVIDIA key, set once by the
-// founder in the server environment (Render dashboard → Environment →
-// NVIDIA_API_KEY), serves every visitor — nobody pastes a key any more.
-// The free tier has no persistent disk, so a key kept in the database
-// would be wiped on every redeploy; the env var is the only place it
-// survives. Returns null when the founder has not set it yet.
-function houseConn(): NvidiaConn | null {
+// ---------------------------------------------------------------------------
+// Founder config — the small key/value table the Brain API key section
+// uses (server/schema.ts: founderConfig). Two rows, both owner-only:
+//   "brain_api_key" — the pasted brain key (value = the key, last4 =
+//     its last 4 chars). Never returned to any client.
+//   "owner_code" — SHA-256 hash of the owner code that protects the key
+//     (value = the hash, last4 = null). The code itself is never stored.
+// The table is legacy (retired Founder Setup) and nothing else reads it.
+// ---------------------------------------------------------------------------
+const FOUNDER_KEY_ROW = "brain_api_key";
+const FOUNDER_CODE_ROW = "owner_code";
+
+async function getFounderConfig(ctx: Ctx, key: string): Promise<{ value: string; last4: string | null } | null> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.founderConfig).where(eq(schema.founderConfig.key, key)).limit(1);
+  const row = rows[0];
+  if (!row) return null;
+  return { value: row.value, last4: row.last4 };
+}
+
+async function setFounderConfig(ctx: Ctx, key: string, value: string, last4: string | null): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  const existing = await db.select().from(schema.founderConfig).where(eq(schema.founderConfig.key, key)).limit(1);
+  if (existing[0]) {
+    await db.update(schema.founderConfig).set({ value, last4, updatedAt: new Date() }).where(eq(schema.founderConfig.key, key));
+  } else {
+    await db.insert(schema.founderConfig).values({ key, value, last4 });
+  }
+}
+
+async function deleteFounderConfig(ctx: Ctx, key: string): Promise<void> {
+  const db = ctx.db<typeof schema>();
+  await db.delete(schema.founderConfig).where(eq(schema.founderConfig.key, key));
+}
+
+// The HOUSE key: one NVIDIA key, set once by the founder, serves every
+// visitor — nobody pastes a key any more, except the founder in the
+// Brain API key section. Two places it can live, in this order:
+//   1. Pasted in EKAM's own Brain API key section (founder_config row
+//      "brain_api_key") — the founder pastes it in the app and the
+//      server tests it with one real NVIDIA call before storing it.
+//   2. The server environment (Render dashboard → Environment →
+//      NVIDIA_API_KEY) — the durable path. Render's free tier has no
+//      persistent disk, so a key kept in the database may be wiped on
+//      a restart or redeploy; the env var is the only place it survives
+//      for sure. A pasted key replaces the env key while it is stored,
+//      so the founder should also set the env var for the live site if
+//      the pasted key ever disappears.
+// Returns null when the founder has not set it anywhere yet.
+async function houseConn(ctx: Ctx): Promise<NvidiaConn | null> {
+  const pasted = await getFounderConfig(ctx, FOUNDER_KEY_ROW);
+  const pastedKey = (pasted?.value ?? "").trim();
+  if (pastedKey && !/\s/.test(pastedKey) && pastedKey.length >= 10) {
+    return { apiKey: pastedKey, last4: pasted.last4 ?? pastedKey.slice(-4) };
+  }
   const key = (process.env.NVIDIA_API_KEY ?? "").trim();
   if (!key || /\s/.test(key) || key.length < 10) return null;
   return { apiKey: key, last4: key.slice(-4) };
@@ -406,7 +454,7 @@ async function nvidiaConnFor(ctx: Ctx, userId: number): Promise<NvidiaConn | nul
     .limit(1);
   const row = rows[0];
   if (row) return { apiKey: row.apiKey, last4: row.last4 };
-  return houseConn();
+  return houseConn(ctx);
 }
 
 // Can this capability seat work at all right now? Text and image seats
@@ -1637,6 +1685,103 @@ export const Actions = {
     async handler(ctx, args): Promise<MeOut> {
       const user = await userForToken(ctx, args.token);
       return buildMe(ctx, user);
+    },
+  }),
+
+  // --- Brain API key ------------------------------------------------------
+  // The ONE owner-only key section above the Try EKAM button (founder's
+  // direction, 9 Dec 2026): the founder pastes the brain's NVIDIA key
+  // here and it switches the brain and the whole team on for every
+  // visitor. Visitors never see a key field. The key is tested with one
+  // real NVIDIA call before it is stored, and an owner code (created
+  // once, stored only as its SHA-256 hash) protects changing it later.
+  // Response shapes must match the built client (client S1 component):
+  // the client sends { ownerCode, apiKey } to saveBrainKey and reads
+  // { ok, message }; it reads { ok, connected, source, codeSet, last4 }
+  // from getBrainKeyStatus, where source is "pasted" | "server" | "none"
+  // ("server" = the env key — the client renders that branch, not "env").
+  getBrainKeyStatus: defineAction({
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      connected: z.boolean(),
+      source: z.enum(["none", "pasted", "server"]),
+      codeSet: z.boolean(),
+      last4: z.string().nullable(),
+    }),
+    async handler(ctx) {
+      const pasted = await getFounderConfig(ctx, FOUNDER_KEY_ROW);
+      const pastedKey = (pasted?.value ?? "").trim();
+      const pastedValid = pastedKey.length >= 10 && !/\s/.test(pastedKey);
+      const envKey = (process.env.NVIDIA_API_KEY ?? "").trim();
+      const envValid = envKey.length >= 10 && !/\s/.test(envKey);
+      const code = await getFounderConfig(ctx, FOUNDER_CODE_ROW);
+      if (pastedValid) {
+        return { ok: true, connected: true, source: "pasted" as const, codeSet: !!code, last4: pasted?.last4 ?? pastedKey.slice(-4) };
+      }
+      if (envValid) {
+        return { ok: true, connected: true, source: "server" as const, codeSet: !!code, last4: envKey.slice(-4) };
+      }
+      return { ok: true, connected: false, source: "none" as const, codeSet: !!code, last4: null };
+    },
+  }),
+
+  saveBrainKey: defineAction({
+    request: z.object({
+      ownerCode: z.string().min(6).max(100),
+      apiKey: z.string().min(10).max(300).optional(),
+      brainKey: z.string().min(10).max(300).optional(),
+    }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const key = (args.apiKey ?? args.brainKey ?? "").trim();
+      if (!key || /\s/.test(key)) {
+        return { ok: false, message: "Paste the brain's whole API key — it has no spaces in it." };
+      }
+      const code = args.ownerCode.trim();
+      if (code.length < 6) {
+        return { ok: false, message: "Your owner code needs at least 6 characters." };
+      }
+      const stored = await getFounderConfig(ctx, FOUNDER_CODE_ROW);
+      const codeHash = await sha256Hex(code);
+      if (stored) {
+        if (stored.value !== codeHash) {
+          return { ok: false, message: "That owner code doesn't match the one that protects the brain's key." };
+        }
+      }
+      // One real NVIDIA call first — the key is stored only if NVIDIA
+      // accepts it. A refusal stores nothing, and a failed test never
+      // claims the owner code either (it is created only on success).
+      let res: Response;
+      try {
+        res = await testNvidiaKey(key);
+      } catch {
+        return { ok: false, message: "Could not reach NVIDIA just now — nothing was saved. Try again." };
+      }
+      if (!res.ok) {
+        return { ok: false, message: "NVIDIA didn't accept this key — check it and try again. Nothing was saved." };
+      }
+      if (!stored) {
+        await setFounderConfig(ctx, FOUNDER_CODE_ROW, codeHash, null);
+      }
+      await setFounderConfig(ctx, FOUNDER_KEY_ROW, key, key.slice(-4));
+      ctx.invalidateQueries();
+      return { ok: true, message: "Saved — the brain is connected now." };
+    },
+  }),
+
+  removeBrainKey: defineAction({
+    request: z.object({ ownerCode: z.string().min(6).max(100) }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const code = args.ownerCode.trim();
+      const stored = await getFounderConfig(ctx, FOUNDER_CODE_ROW);
+      if (!stored || stored.value !== (await sha256Hex(code))) {
+        return { ok: false, message: "That owner code doesn't match the one that protects the brain's key." };
+      }
+      await deleteFounderConfig(ctx, FOUNDER_KEY_ROW);
+      ctx.invalidateQueries();
+      return { ok: true, message: "Removed — the brain has no pasted key now." };
     },
   }),
 
