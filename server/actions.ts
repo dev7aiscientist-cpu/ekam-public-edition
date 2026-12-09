@@ -18,8 +18,9 @@
 // on the NVIDIA NIM API (https://integrate.api.nvidia.com/v1) with the
 // house key: the ONE Brain decides per task whether to DIVIDE, MULTIPLY
 // or answer SINGLE (founder's direction, 5 Dec 2026 — bench 9/10; one
-// brain does everything, confirmed 9 Dec 2026). The Qwen model divides
-// and combines first (founder's pick, 1 Dec 2026 — bench 67/72), the
+// brain does everything, confirmed 9 Dec 2026). Nemotron 3.5 Lightning
+// divides first with Nemotron 3 Ultra as fallback (Qwen retired —
+// 404/deprecated free endpoints), the
 // vision model sees images, and each capability routes to its chosen
 // model — best first — with the flagship family as fallback.
 
@@ -35,48 +36,43 @@ import * as schema from "./schema";
 
 const NVIDIA_CHAT_URL = "https://integrate.api.nvidia.com/v1/chat/completions";
 
-const FLAGSHIP = "nvidia/nemotron-3-ultra-550b-a55b";
-const SUPER_VL = "nvidia/nemotron-3.5-super-vl-120b-a12b";
-const DEEPSEEK_FLASH = "deepseek-ai/deepseek-v4.1-flash";
+// Verified seat configuration (ChatGPT's third fix, 2026-12-09, from the
+// live model-by-model test): only the eight models that actually
+// answered stay active. DeepSeek V4.1 Flash, Gemma 4 and GPT-OSS 20B
+// (410 Gone — deprecated free endpoints), Qwen2.5-7B (404; newer Qwen
+// free endpoints also deprecated) and Mistral Large 4 (90s timeout,
+// deprecation warning) are REMOVED from the free-endpoint
+// configuration — not ID-swapped.
+const FLAGSHIP = "nvidia/nemotron-3-ultra-550b-a55b"; // Nemotron 3 Ultra
+const SUPER_VL = "nvidia/nemotron-3.5-super-vl-120b-a12b"; // Nemotron 3.5 Super VL
 const LAGUNA = "poolside/laguna-xs-2.1";
-const LIGHTNING = "nvidia/nemotron-3.5-lightning-30b-a3b";
-const GLM_FLASH = "z-ai/glm-5.3-flash"; // NOTE: the callable model id uses a DOT (5.3). The build.nvidia.com page URL uses dashes (glm-5-3-flash) — that dashed id 404s on the chat endpoint, which is why the research seat failed on 5 Dec 2026. Do not "fix" this back to dashes.
+const LIGHTNING = "nvidia/nemotron-3.5-lightning-30b-a3b"; // Nemotron 3.5 Lightning
 const STEP5 = "stepfun-ai/step-5-preview";
-const FLUX_KLEIN = "black-forest-labs/flux-3-image-klein";
-// The 10-model team (founder's pick, 2 Dec 2026 — best model per job,
-// any maker, all served by the one NVIDIA key):
-const MINIMAX = "minimaxai/minimax-m3.1-flash"; // coding lead
-const MISTRAL_LARGE = "mistralai/mistral-large-4-1t-a52b"; // documents lead
-const GEMMA4 = "google/gemma-4-31b-it"; // everyday lead
-const GPT_OSS = "openai/gpt-oss-20b"; // deep backup
-const FLUX_SCHNELL = "black-forest-labs/flux.1-schnell"; // image, fast
-const FLUX_DEV = "black-forest-labs/flux.1-dev"; // image, quality
-const FLUX2_KLEIN = "black-forest-labs/flux.2-klein-4b"; // image, strong + fast (FLUX.2 Klein 4B — verified on NVIDIA NIM, live-tested 2026-10-17; FLUX 3.1 is NOT served by NVIDIA, so this is the best verified image model not already in the chain)
-
-// The Divider's brain (founder's pick, 1 Dec 2026): Qwen2.5-7B-Instruct —
-// bench 67/72 vs Groq gpt-oss-120b 64/72, same 12 tasks and prompt.
-// Served by NVIDIA NIM on the visitor's key; if NVIDIA ever stops
-// serving it, the Divider falls back to the flagship automatically.
-const QWEN_DIVIDER = "qwen/qwen2.5-7b-instruct";
+const MINIMAX = "minimaxai/minimax-m3.1-flash"; // MiniMax — Code seat #1 (passed the direct live test in about 10s)
+// GLM 5.3 Flash: documented id z-ai/glm-5.3-flash (DOT, not dashes),
+// free endpoint listed available, so its 90s timeout does not prove
+// removal. Configuration kept, but GLM is in NO seat chain and NOT in
+// the picker; the diagnostic runs one short direct test (small output
+// limit, 30s cap) and exceeding 30s keeps it disabled for normal runs.
+const GLM_FLASH = "z-ai/glm-5.3-flash";
+// The two verified picture models. FLUX.1 Schnell (404) and FLUX.1 Dev
+// removed from the hosted picker (downloadable, not hosted). No FLUX 2
+// Max — no verified hosted id. Each FLUX model keeps its own
+// documented image endpoint and response format.
+const FLUX_KLEIN = "black-forest-labs/flux-3-image-klein"; // FLUX 3 Image Klein
+const FLUX2_KLEIN = "black-forest-labs/flux.2-klein-4b"; // FLUX 2 Klein 4B
 
 // Neutral route labels used everywhere outside Developer setup (the
 // "How this was made" view, the learning record) — never a model name.
 const MODEL_ROUTE_LABELS: Record<string, string> = {
   [FLAGSHIP]: "the flagship route",
   [SUPER_VL]: "the vision route",
-  [DEEPSEEK_FLASH]: "the reasoning route",
-  [LAGUNA]: "the coding backup route",
+  [LAGUNA]: "the coding route",
   [MINIMAX]: "the coding route",
-  [MISTRAL_LARGE]: "the documents route",
-  [GEMMA4]: "the everyday route",
-  [GPT_OSS]: "the backup route",
   [LIGHTNING]: "the fast route",
-  [GLM_FLASH]: "the multimodal route",
+  [GLM_FLASH]: "the GLM route (disabled for normal runs)",
   [STEP5]: "the experimental flagship route",
-  [QWEN_DIVIDER]: "the Qwen route",
   [FLUX_KLEIN]: "the image route",
-  [FLUX_SCHNELL]: "the fast image route",
-  [FLUX_DEV]: "the quality image route",
   [FLUX2_KLEIN]: "the fast quality image route",
 };
 
@@ -101,20 +97,17 @@ type TaskSection = {
 };
 
 const TASK_BOARD: TaskSection[] = [
-  { id: "brain", task: "The brain — dividing every task", model: QWEN_DIVIDER, modelUrl: "https://build.nvidia.com/settings/api-keys", group: "core", blurb: "EKAM's Divider brain — it splits your ask into parts and combines the specialists' work into one final answer. Bench 67/72, founder's pick." },
+  { id: "brain", task: "The brain — dividing every task", model: LIGHTNING, modelUrl: "https://build.nvidia.com/settings/api-keys", group: "core", blurb: "EKAM's Divider — Nemotron Lightning splits your ask into parts by deliverable; the flagship synthesises. Qwen divider candidates were retired after the model diagnostic found them unavailable on this account." },
   { id: "flagship", task: "Deepest reasoning — the flagship", model: FLAGSHIP, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b", group: "core", blurb: "EKAM's deepest mind — the strongest reasoning, and the fallback behind every seat when another model can't answer." },
   { id: "vision", task: "Vision — seeing images & screenshots", model: SUPER_VL, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b", group: "core", blurb: "Looks at the photos and screenshots you attach and describes what it sees, so the chat can work with them." },
-  { id: "reasoning", task: "Reasoning & maths", model: DEEPSEEK_FLASH, modelUrl: "https://build.nvidia.com/deepseek-ai/deepseek-v4.1-flash", group: "core", blurb: "Deep step-by-step thinking for maths, logic and hard problems." },
+  { id: "reasoning", task: "Reasoning & maths", model: FLAGSHIP, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b", group: "core", blurb: "Deep step-by-step thinking for maths, logic and hard problems." },
   { id: "coding", task: "Coding", model: MINIMAX, modelUrl: "https://build.nvidia.com/minimaxai/minimax-m3.1-flash", group: "core", blurb: "Writes and fixes code — the coding seat's first model, built for long agentic jobs." },
   { id: "fast", task: "Fast replies", model: LIGHTNING, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b", group: "core", blurb: "The quick seat — everyday questions answered fast." },
-  { id: "multimodal", task: "Fast writing & multimodal chat", model: GLM_FLASH, modelUrl: "https://build.nvidia.com/z-ai/glm-5-3-flash", group: "core", blurb: "Fast, polished writing and a multimodal all-rounder that backs up the vision and chat seats." },
   { id: "experimental", task: "Long research & experimental flagship", model: STEP5, modelUrl: "https://build.nvidia.com/stepfun-ai/step-5-preview", group: "core", blurb: "A preview flagship with a huge context — the long-research seat and the alternate strong mind when the flagship is busy." },
-  { id: "image", task: "Image creation & editing", model: FLUX_KLEIN, modelUrl: "https://build.nvidia.com/black-forest-labs/flux-3-image-klein", group: "core", blurb: "The picture seat — ask the chat for an image and this is the model EKAM asks first. If NVIDIA's image endpoint doesn't serve it, the chat says so honestly instead of faking a picture." },
-  { id: "image-flux2", task: "Image creation — FLUX.2 Klein", model: FLUX2_KLEIN, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.2-klein-4b", group: "core", blurb: "The FLUX.2 picture route — a strong, fast image model EKAM tries second when the first picture model doesn't serve." },
-  { id: "image-fast", task: "Image creation — fast", model: FLUX_SCHNELL, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.1-schnell", group: "core", blurb: "The fast picture route — if the first picture model doesn't serve, EKAM tries this one next." },
-  { id: "image-quality", task: "Image creation — quality", model: FLUX_DEV, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.1-dev", group: "core", blurb: "The quality picture route — the last try when the other picture models don't serve." },
-  { id: "documents", task: "Documents — reading & explaining", model: MISTRAL_LARGE, modelUrl: "https://build.nvidia.com/mistralai/mistral-large-4-1t-a52b", group: "core", blurb: "Reads documents, tables and long text and explains them clearly — the documents seat's first model." },
-  { id: "everyday", task: "Everyday answers", model: GEMMA4, modelUrl: "https://build.nvidia.com/google/gemma-4-31b-it", group: "core", blurb: "The everyday seat — clear, helpful answers to ordinary questions." },
+  { id: "image", task: "Image creation & editing", model: FLUX_KLEIN, modelUrl: "https://build.nvidia.com/black-forest-labs/flux-3-image-klein", group: "core", blurb: "The picture seat — FLUX 3 Image Klein is asked first, FLUX 2 Klein 4B as fallback; if both fail, image-generation unavailability is reported instead of faking a picture." },
+  { id: "image-flux2", task: "Image creation — FLUX 2 Klein 4B", model: FLUX2_KLEIN, modelUrl: "https://build.nvidia.com/black-forest-labs/flux.2-klein-4b", group: "core", blurb: "The FLUX 2 Klein 4B picture route — a strong, fast image model EKAM tries second when FLUX 3 Image Klein doesn't serve." },
+  { id: "documents", task: "Documents — reading & explaining", model: SUPER_VL, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-super-vl-120b-a12b", group: "core", blurb: "Reads documents, tables and long text and explains them clearly — the documents seat's first model, with Nemotron Ultra and Lightning behind it." },
+  { id: "everyday", task: "Everyday answers", model: LIGHTNING, modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-lightning-30b-a3b", group: "core", blurb: "The everyday seat — clear, helpful answers to ordinary questions." },
   { id: "translation", task: "Translation", model: "nvidia/riva-translate-4b-instruct-v2", modelUrl: "https://build.nvidia.com/nvidia/riva-translate-4b-instruct-v2", group: "core", blurb: "Translation across 37 languages, for pages, messages and documents." },
   { id: "speech-to-text", task: "Speech to text", model: "nvidia/parakeet-tdt-0.6b", modelUrl: "https://build.nvidia.com/nvidia/parakeet-tdt-0.6b", group: "core", blurb: "Turns spoken audio into text across many languages, with punctuation and timestamps." },
   { id: "text-to-speech", task: "Text to speech", model: "resemble-ai/chatterbox-multilingual-tts", modelUrl: "https://build.nvidia.com/resemble-ai/chatterbox-multilingual-tts", group: "core", blurb: "Natural, expressive voices in 23 languages for anything EKAM writes." },
@@ -132,8 +125,7 @@ const TASK_BOARD: TaskSection[] = [
   { id: "qwen-image-edit", task: "Image editing — synthetic to photo", model: "nvidia/qwen-image-edit-nvpcb-ovsl2sl", modelUrl: "https://build.nvidia.com/nvidia/qwen-image-edit-nvpcb-ovsl2sl", group: "more", blurb: "An image-edit model specialised in turning synthetic renders photorealistic." },
   { id: "rerank", task: "Reranking search results", model: "nvidia/nemotron-3.5-rerank-8b", modelUrl: "https://build.nvidia.com/nvidia/nemotron-3.5-rerank-8b", group: "more", blurb: "Scores how relevant each retrieved passage is to the question, so the chat reads the best passages first." },
   { id: "documents-ocr", task: "Documents & tables (OCR)", model: "nvidia/nemotron-parse-2.0", modelUrl: "https://build.nvidia.com/nvidia/nemotron-parse-2.0", group: "more", blurb: "Reads documents and pulls text and tables out of pages and images." },
-  { id: "laguna", task: "Coding — deep backup", model: LAGUNA, modelUrl: "https://build.nvidia.com/poolside/laguna-xs-2.1", group: "more", blurb: "Built for long, agentic coding jobs and terminal work that runs and runs — kept as a proven deep backup behind the coding seat." },
-  { id: "gpt-oss", task: "Everyday & reasoning — deep backup", model: GPT_OSS, modelUrl: "https://build.nvidia.com/openai/gpt-oss-20b", group: "more", blurb: "A proven open reasoning model, kept as a deep backup behind the everyday and reasoning seats." },
+  { id: "laguna", task: "Coding — second on the Code seat", model: LAGUNA, modelUrl: "https://build.nvidia.com/poolside/laguna-xs-2.1", group: "more", blurb: "Built for long, agentic coding jobs and terminal work that runs and runs — second on the Code seat behind MiniMax." },
 ];
 
 // ---------------------------------------------------------------------------
@@ -151,20 +143,20 @@ type Capability = {
 };
 
 const CAPABILITIES: Capability[] = [
-  { key: "code", label: "Best for code", servedBy: "connection", models: [MINIMAX, LAGUNA, FLAGSHIP, GPT_OSS], system: "You are a specialist in writing clean, complete code. Return production-ready code with brief explanations." },
-  { key: "reasoning", label: "Best for reasoning & maths", servedBy: "connection", models: [DEEPSEEK_FLASH, FLAGSHIP, STEP5, GPT_OSS], system: "You are a specialist in deep reasoning, mathematics and logic. Show clear step-by-step thinking and a verified final answer." },
-  { key: "planning", label: "Best for planning", servedBy: "connection", models: [QWEN_DIVIDER, FLAGSHIP, STEP5, LIGHTNING], system: "You are a planning specialist. Turn a goal into a clear, ordered, actionable plan." }, // Divider brain: Qwen first (founder's pick, 1 Dec 2026); the Divider and the combiner both run on this capability's models, falling back to flagship if Qwen errors.
-  { key: "data", label: "Best for data & formulas", servedBy: "connection", models: [FLAGSHIP, DEEPSEEK_FLASH, STEP5], system: "You are a data specialist. Return clean, valid structured output (JSON, tables, formulas) exactly in the requested shape." },
-  { key: "writing", label: "Best for writing", servedBy: "connection", models: [GLM_FLASH, FLAGSHIP, LIGHTNING], system: "You are a writing specialist. Produce polished, well-structured writing that matches the requested tone. Output ONLY the finished writing — never your thinking, reasoning, draft notes, or meta-commentary about how you wrote it." },
-  { key: "research", label: "Best for research summaries", servedBy: "connection", models: [LIGHTNING, GLM_FLASH, FLAGSHIP, STEP5], system: "You are a research specialist. Synthesise, summarise and organise material accurately and clearly." }, // Fast models first (5 Dec 2026: the old order [STEP5, FLAGSHIP, GLM] timed out on every route for M1 — the two flagships are too slow to answer a multiplied part inside 30s, so the fast Lightning + GLM lead and the flagships are the strong backup).
-  { key: "documents", label: "Best for documents", servedBy: "connection", models: [MISTRAL_LARGE, FLAGSHIP, SUPER_VL, GLM_FLASH], system: "You are a document specialist. Extract, structure and explain content from documents, tables and text clearly." },
-  { key: "translation", label: "Best for translation", servedBy: "connection", models: [FLAGSHIP, GLM_FLASH, LIGHTNING], system: "You are a translation specialist covering many languages including all major Indian languages. Translate faithfully and naturally." },
-  { key: "general", label: "Best for everyday questions", servedBy: "connection", models: [GEMMA4, LIGHTNING, FLAGSHIP, GPT_OSS], system: "You are a fast, helpful general assistant. Answer concisely and directly, in your own words. Greet back warmly when the user greets you — never repeat the user's own words back to them." },
-  { key: "vision", label: "Best for seeing images", servedBy: "connection", models: [SUPER_VL, GLM_FLASH, FLAGSHIP], system: "You are a vision specialist. Analyse visual material described to you and help with image-related work clearly and helpfully." },
+  { key: "code", label: "Best for code", servedBy: "connection", models: [MINIMAX, LAGUNA, FLAGSHIP, LIGHTNING], system: "You are a specialist in writing clean, complete code. Return production-ready code with brief explanations." },
+  { key: "reasoning", label: "Best for reasoning & maths", servedBy: "connection", models: [FLAGSHIP, STEP5, LIGHTNING], system: "You are a specialist in deep reasoning, mathematics and logic. Show clear step-by-step thinking and a verified final answer." },
+  { key: "planning", label: "Best for planning", servedBy: "connection", models: [FLAGSHIP, LIGHTNING, STEP5], system: "You are a planning specialist. Turn a goal into a clear, ordered, actionable plan." },
+  { key: "data", label: "Best for data & formulas", servedBy: "connection", models: [FLAGSHIP, LIGHTNING, STEP5], system: "You are a data specialist. Return clean, valid structured output (JSON, tables, formulas) exactly in the requested shape." },
+  { key: "writing", label: "Best for writing", servedBy: "connection", models: [LIGHTNING, FLAGSHIP, MINIMAX], system: "You are a writing specialist. Produce polished, well-structured writing that matches the requested tone. Output ONLY the finished writing — never your thinking, reasoning, draft notes, or meta-commentary about how you wrote it." },
+  { key: "research", label: "Best for research summaries", servedBy: "connection", models: [LIGHTNING, FLAGSHIP, STEP5], system: "You are a research specialist. Synthesise, summarise and organise material accurately and clearly." },
+  { key: "documents", label: "Best for documents", servedBy: "connection", models: [SUPER_VL, FLAGSHIP, LIGHTNING], system: "You are a document specialist. Extract, structure and explain content from documents, tables and text clearly." },
+  { key: "translation", label: "Best for translation", servedBy: "connection", models: [FLAGSHIP, LIGHTNING, MINIMAX], system: "You are a translation specialist covering many languages including all major Indian languages. Translate faithfully and naturally." },
+  { key: "general", label: "Best for everyday questions", servedBy: "connection", models: [LIGHTNING, FLAGSHIP, MINIMAX], system: "You are a fast, helpful general assistant. Answer concisely and directly, in your own words. Greet back warmly when the user greets you — never repeat the user's own words back to them." },
+  { key: "vision", label: "Best for seeing images", servedBy: "connection", models: [SUPER_VL, FLAGSHIP], system: "You are a vision specialist. Analyse visual material described to you and help with image-related work clearly and helpfully." },
   // Image creation is served by the NVIDIA image seat (the flux models on
   // the task board) — never by the divider's text routes; sendMessage
   // routes an image ask straight to it. Voice still needs the platform.
-  { key: "image_creation", label: "Best for creating images", servedBy: "image", models: [FLUX_KLEIN, FLUX2_KLEIN, FLUX_SCHNELL, FLUX_DEV], system: "" },
+  { key: "image_creation", label: "Best for creating images", servedBy: "image", models: [FLUX_KLEIN, FLUX2_KLEIN], system: "" },
   { key: "voice", label: "Best for voice & audio", servedBy: "platform", models: [], system: "" },
 ];
 
@@ -181,21 +173,13 @@ const DIVIDER_KEYS = CAPABILITIES.filter((c) => c.servedBy === "connection").map
 type PickerModel = { id: string; label: string; hint: string; kind: "text" | "image"; vision: boolean };
 const PICKER_MODELS: PickerModel[] = [
   { id: FLAGSHIP, label: "Nemotron 3 Ultra", hint: "Deepest reasoning — the flagship", kind: "text", vision: false },
-  { id: STEP5, label: "Step 5 Preview", hint: "Long research, experimental flagship", kind: "text", vision: false },
-  { id: MISTRAL_LARGE, label: "Mistral Large 4", hint: "Documents and strong all-round work", kind: "text", vision: false },
-  { id: MINIMAX, label: "MiniMax M3.1 Flash", hint: "Coding, fast with long memory", kind: "text", vision: false },
-  { id: DEEPSEEK_FLASH, label: "DeepSeek V4.1 Flash", hint: "Reasoning and maths", kind: "text", vision: false },
-  { id: GLM_FLASH, label: "GLM 5.3 Flash", hint: "Fast writing, can see photos", kind: "text", vision: true },
-  { id: SUPER_VL, label: "Nemotron 3.5 Super VL", hint: "Vision — seeing photos and screenshots", kind: "text", vision: true },
-  { id: GEMMA4, label: "Gemma 4", hint: "Everyday questions", kind: "text", vision: false },
   { id: LIGHTNING, label: "Nemotron 3.5 Lightning", hint: "Fastest replies", kind: "text", vision: false },
-  { id: QWEN_DIVIDER, label: "Qwen2.5 7B Instruct", hint: "Small fast model — the divider mind", kind: "text", vision: false },
-  { id: LAGUNA, label: "Laguna XS 2.1", hint: "Coding backup", kind: "text", vision: false },
-  { id: GPT_OSS, label: "GPT-OSS 20B", hint: "Compact reasoning backup", kind: "text", vision: false },
-  { id: FLUX_KLEIN, label: "FLUX.3 Image Klein", hint: "Picture model — makes images only", kind: "image", vision: false },
-  { id: FLUX2_KLEIN, label: "FLUX.2 Klein 4B", hint: "Picture model — strong and fast", kind: "image", vision: false },
-  { id: FLUX_SCHNELL, label: "FLUX.1 Schnell", hint: "Picture model — fastest pictures", kind: "image", vision: false },
-  { id: FLUX_DEV, label: "FLUX.1 Dev", hint: "Picture model — quality pictures", kind: "image", vision: false },
+  { id: MINIMAX, label: "MiniMax M3.1 Flash", hint: "Coding, fast with long memory", kind: "text", vision: false },
+  { id: LAGUNA, label: "Laguna XS 2.1", hint: "Coding — fast specialist", kind: "text", vision: false },
+  { id: STEP5, label: "Step 5 Preview", hint: "Long research, experimental flagship", kind: "text", vision: false },
+  { id: SUPER_VL, label: "Nemotron 3.5 Super VL", hint: "Vision — seeing photos and screenshots", kind: "text", vision: true },
+  { id: FLUX_KLEIN, label: "FLUX 3 Image Klein", hint: "Picture model — makes images only", kind: "image", vision: false },
+  { id: FLUX2_KLEIN, label: "FLUX 2 Klein 4B", hint: "Picture model — strong and fast", kind: "image", vision: false },
 ];
 const PICKER_BY_ID = new Map(PICKER_MODELS.map((m) => [m.id, m]));
 
@@ -240,7 +224,7 @@ function budgetsFor(s: AdjustSettings): { dividerTokens: number; partTokens: num
   const combineBase = s.length === "brief" ? 1300 : s.length === "detailed" ? 3800 : 2400;
   const combineTokens = Math.round(combineBase * (s.thinking === "light" ? 0.7 : s.thinking === "deep" ? 1.3 : 1));
   return {
-    dividerTokens: s.thinking === "deep" ? 1000 : 800,
+    dividerTokens: 1600, // reasoning models burn tokens thinking before JSON content appears
     partTokens,
     combineTokens,
     temperature: s.thinking === "deep" ? 0.5 : s.thinking === "light" ? 0.8 : 0.7,
@@ -299,7 +283,7 @@ async function sha256Hex(text: string): Promise<string> {
 }
 
 // Strict time budgets (ChatGPT's fixes, applied 2026-12-09, mirrored
-// from the artifact): brain classification 8s, Qwen division 10s, each
+// from the artifact): brain classification 8s, division 30s, each
 // specialist 35s, synthesis/judge 20s, image 75s, overall request 90s.
 // Enforced with AbortController; fallback attempts SHARE their stage
 // budget — a second model never restarts the clock. One exception,
@@ -307,12 +291,19 @@ async function sha256Hex(text: string): Promise<string> {
 // spent), so it may use the unused allocation inside the 90s cap.
 const BUDGET_MS = {
   brainClassification: 8000,
-  division: 10000,
+  ledger: 7000,
+  // Division sized for the verified Divider: Lightning primary (about
+  // 15s), Ultra fallback (about 10s), in that order, shared 30s budget.
+  division: 30000,
   specialist: 35000,
   synthesis: 20000,
   image: 75000,
   overall: 90000,
 } as const;
+
+// No single attempt with a fallback behind it may hold a stage longer
+// than this — a slow model never delays a healthy route behind it.
+const MAX_ATTEMPT_MS = 30000;
 
 function remainingMs(deadlineAt: number | undefined): number {
   return deadlineAt == null ? Number.POSITIVE_INFINITY : deadlineAt - Date.now();
@@ -337,7 +328,7 @@ function createExecLog(route: string): ExecLog {
     entries: [],
     add(e) { log.entries.push(e); },
     summary() {
-      const parts = log.entries.map((e) => `${e.stage}${e.seat ? `/${e.seat}` : ""}${e.model ? `/${e.model}` : ""} ${(e.ms / 1000).toFixed(1)}s${e.ok ? "" : " (failed)"}`);
+      const parts = log.entries.map((e) => `${e.stage}${e.seat ? `/${e.seat}` : ""}${e.model ? `/${e.model}` : ""} ${(e.ms / 1000).toFixed(1)}s${e.ok ? "" : " (failed)"}${e.detail ? ` [${e.detail.slice(0, 120)}]` : ""}`);
       return `Execution log — route: ${log.route}; total ${((Date.now() - log.startedAt) / 1000).toFixed(1)}s${parts.length ? `; ${parts.join("; ")}` : ""}.`;
     },
     flush(status) {
@@ -487,7 +478,16 @@ function extractOaiText(json: OaiChatResponse): string {
   return content;
 }
 
-async function callNvidiaChat(apiKey: string, model: string, system: string, user: string, opts: { maxTokens: number; temperature: number; timeoutMs: number; deadlineAt?: number; signal?: AbortSignal; images?: Array<{ mimeType: string; dataBase64: string }> }): Promise<string> {
+async function callNvidiaChat(
+  apiKey: string,
+  model: string,
+  system: string,
+  user: string,
+  opts: { maxTokens: number; temperature: number; timeoutMs: number; deadlineAt?: number; signal?: AbortSignal; images?: Array<{ mimeType: string; dataBase64: string }> },
+): Promise<string> {
+  // Photos ride along only when the caller picked a vision model
+  // directly in the model picker — that model sees them itself, so no
+  // other model is called to describe them first.
   const userContent =
     opts.images && opts.images.length > 0
       ? [
@@ -495,27 +495,65 @@ async function callNvidiaChat(apiKey: string, model: string, system: string, use
           ...opts.images.map((img) => ({ type: "image_url", image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` } })),
         ]
       : user;
-  const res = await fetchWithTimeout(NVIDIA_CHAT_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: userContent },
-      ],
-      temperature: opts.temperature,
-      max_tokens: opts.maxTokens,
-    }),
-  }, opts.timeoutMs, opts.deadlineAt, opts.signal);
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 140)}` : ""}`);
+  const body = JSON.stringify({
+    model,
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: userContent },
+    ],
+    temperature: opts.temperature,
+    max_tokens: opts.maxTokens,
+  });
+  const headers = { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${apiKey}` };
+  const started = Date.now();
+  // HTTP handling (ChatGPT's second fix): 200 must contain usable
+  // generated text; 202 is polled, never abandoned as a failure;
+  // 429/500/503 get one back-off retry inside the stage budget; every
+  // other status is classified in the error so attempt logs show
+  // exactly why a specialist did not answer (404 MODEL_UNAVAILABLE…).
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await fetchWithTimeout(NVIDIA_CHAT_URL, { method: "POST", headers, body }, opts.timeoutMs, opts.deadlineAt, opts.signal);
+    if (res.status === 202) {
+      const location = res.headers.get("location");
+      const acceptedBody = await res.text().catch(() => "");
+      if (!location) {
+        throw new Error(`HTTP 202 ACCEPTED but no poll location returned: ${acceptedBody.slice(0, 140)}`);
+      }
+      const pollUrl = new URL(location, NVIDIA_CHAT_URL).toString();
+      for (;;) {
+        if (Date.now() - started > opts.timeoutMs || remainingMs(opts.deadlineAt) <= 500) {
+          throw new Error("HTTP 202 asynchronous request did not finish inside the stage budget");
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+        const poll = await fetchWithTimeout(pollUrl, { method: "GET", headers }, opts.timeoutMs, opts.deadlineAt, opts.signal);
+        if (poll.status === 202) continue;
+        if (!poll.ok) {
+          const pollBody = await poll.text().catch(() => "");
+          throw new Error(`HTTP ${poll.status} ${classifyHttpStatus(poll.status)}${pollBody ? `: ${pollBody.slice(0, 140)}` : ""}`);
+        }
+        const json = (await poll.json()) as OaiChatResponse;
+        const text = typeof json.choices?.[0]?.message?.content === "string" ? json.choices[0].message.content.trim() : "";
+        if (!text) throw new Error("Empty response — HTTP 200 with no usable generated text");
+        return text;
+      }
+    }
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      const retryable = res.status === 429 || res.status === 500 || res.status === 503;
+      if (retryable && attempt === 0 && remainingMs(opts.deadlineAt) > 4000 && Date.now() - started < opts.timeoutMs / 2) {
+        await new Promise((r) => setTimeout(r, 1200));
+        continue;
+      }
+      throw new Error(`HTTP ${res.status} ${classifyHttpStatus(res.status)}${errBody ? `: ${errBody.slice(0, 140)}` : ""}`);
+    }
+    const json = (await res.json()) as OaiChatResponse;
+    const text = typeof json.choices?.[0]?.message?.content === "string" ? json.choices[0].message.content.trim() : "";
+    // An empty parsed response is not success, and reasoning-only
+    // output is thinking, not an answer.
+    if (!text) throw new Error("Empty response — HTTP 200 with no usable generated text");
+    return text;
   }
-  const json = (await res.json()) as OaiChatResponse;
-  const text = extractOaiText(json);
-  if (!text) throw new Error("Empty response");
-  return text;
+  throw new Error("Empty response");
 }
 
 // ONE real test call with a pasted key. The board's law: the test is the
@@ -549,8 +587,9 @@ async function testNvidiaKey(apiKey: string): Promise<Response> {
 // ---------------------------------------------------------------------------
 
 // Image generation through NVIDIA's image endpoint, with a fallback
-// chain: flux-3-image-klein, then FLUX.2 Klein 4B (strong + fast), then
-// flux.1-schnell (fast), then flux.1-dev (quality). Each model gets its
+// chain: FLUX 3 Image Klein first, then FLUX 2 Klein 4B fallback.
+// If both fail, image-generation unavailability is reported. Each
+// model gets its
 // OWN parameters — one shared body 422s on all of them, because the
 // models accept different values. Parameter ranges are verified against
 // NVIDIA's OWN API reference (docs.api.nvidia.com/nim/reference,
@@ -570,24 +609,20 @@ async function testNvidiaKey(apiKey: string): Promise<Response> {
 //   live 422 + pi-nvidia-nim-provider live probe; API reference
 //   docs.api.nvidia.com/nim/reference/black-forest-labs-flux_2-
 //   klein-4b-infer (steps/width/height).
-// - flux.1-schnell: cfg_scale 0 to 0 (MUST be 0), steps 1–4 (4 is
 //   the default), width/height only 1024. Source: docs.api.nvidia.
-//   com/nim/reference/black-forest-labs-flux_1-schnell-infer.
-// - flux.1-dev: cfg_scale ≤ 9 (3.5 is fine, 5 is the default),
 //   steps 5–100 (50 is the default), width/height only 1024.
 //   Source: docs.api.nvidia.com/nim/reference/black-forest-labs-
-//   flux_1-dev-infer.
 // If none serves, the error carries NVIDIA's real reason for each
 // route, and the chat says so honestly — a picture is never faked.
 type ImageParams = { cfg_scale: number; steps: number; width: number; height: number };
 const IMAGE_PARAMS: Record<string, ImageParams> = {
   [FLUX_KLEIN]: { cfg_scale: 3.5, steps: 50, width: 1024, height: 1024 },
   [FLUX2_KLEIN]: { cfg_scale: 1, steps: 4, width: 1024, height: 1024 },
-  [FLUX_SCHNELL]: { cfg_scale: 0, steps: 4, width: 1024, height: 1024 },
-  [FLUX_DEV]: { cfg_scale: 3.5, steps: 50, width: 1024, height: 1024 },
 };
 
-const IMAGE_MODELS: string[] = [FLUX_KLEIN, FLUX2_KLEIN, FLUX_SCHNELL, FLUX_DEV];
+// Image seat chain: FLUX 3 Image Klein first, FLUX 2 Klein 4B fallback;
+// if both fail, image-generation unavailability is reported.
+const IMAGE_MODELS: string[] = [FLUX_KLEIN, FLUX2_KLEIN];
 
 // NVIDIA returns a Pydantic-style 422 body, e.g.
 // {"detail":[{"type":"literal_error","loc":["body","aspect_ratio"],"msg":"Input should be '9:21', ..."}]}.
@@ -617,10 +652,8 @@ function shortNvidiaImageError(model: string, status: number, body: string): str
 // wired at all. mode/seed are not sent (live FLUX schemas rejected seed
 // as an extra input, 7 Dec 2026). Full HTTP body is logged on failure.
 const IMAGE_TIMEOUT_MS: Record<string, number> = {
-  [FLUX_SCHNELL]: 25000,
   [FLUX2_KLEIN]: 25000,
   [FLUX_KLEIN]: 35000,
-  [FLUX_DEV]: 35000,
 };
 
 async function generateImageNvidia(apiKey: string, prompt: string, onlyModel?: string, opts?: { deadlineAt?: number; log?: ExecLog }): Promise<{ bytes: Uint8Array; contentType: string; model: string }> {
@@ -795,9 +828,9 @@ function extractDocumentText(mimeType: string, bytes: Uint8Array): string | null
   return null;
 }
 
-// The vision models on the user's NVIDIA key, best first: the Super VL
-// model, then the multimodal GLM flash as fallback.
-const VISION_MODELS: string[] = [SUPER_VL, GLM_FLASH];
+// Vision chain exactly as seated: Super VL first, Nemotron Ultra
+// behind it. GLM is disabled for normal runs and never called here.
+const VISION_MODELS: string[] = [SUPER_VL, FLAGSHIP];
 
 const VISION_PROMPT = (userMessage: string) =>
   `The user attached this photo to a chat message. Their message: "${userMessage || "(no text — just the photo)"}". Describe what is in the photo and note anything relevant to what they asked, so the assistant can discuss it with them.`;
@@ -833,9 +866,12 @@ async function describeImage(apiKey: string, mimeType: string, dataBase64: strin
 
 type CallOutcome = { text: string; model: string; latencyMs: number };
 
-// Try the capability's NVIDIA models in order, re-ordered by the user's
-// learning record (proven models first: successes, then failures
-// avoided, then speed).
+// Try the capability's models in EXACTLY the verified chain order
+// (ChatGPT's third fix). The learning record is still written for every
+// attempt and read by the Model Health Monitor, but it never re-orders
+// a chain: MiniMax is asked first on the Code seat, Laguna second, and
+// a slow or failing model falls through to the next verified route
+// inside the shared stage budget instead of delaying it.
 async function callWithLearning(
   ctx: Ctx,
   userId: number,
@@ -843,31 +879,12 @@ async function callWithLearning(
   cap: Capability,
   system: string,
   user: string,
-  opts: { maxTokens: number; temperature: number; timeoutMs: number; deadlineAt?: number; log?: ExecLog; stage?: string; race?: number },
+  opts: { maxTokens: number; temperature: number; timeoutMs: number; deadlineAt?: number; log?: ExecLog; stage?: string; race?: number; attemptCapMs?: number },
 ): Promise<CallOutcome> {
-  const db = ctx.db<typeof schema>();
+  void ctx;
+  void userId;
   if (cap.models.length === 0) throw new Error("No NVIDIA model can serve this part");
-  const stats = await db
-    .select()
-    .from(schema.learningStats)
-    .where(and(eq(schema.learningStats.userId, userId), eq(schema.learningStats.capabilityKey, cap.key)));
-  const statByModel = new Map(stats.map((s) => [s.routeClass, s]));
-  const scored = cap.models.map((model, idx) => {
-    const s = statByModel.get(model);
-    return {
-      model,
-      idx,
-      done: s?.done ?? 0,
-      failed: s?.failed ?? 0,
-      avg: s && s.done > 0 ? s.totalLatencyMs / s.done : Number.POSITIVE_INFINITY,
-    };
-  });
-  scored.sort((a, b) => {
-    if (b.done !== a.done) return b.done - a.done;
-    if (a.failed !== b.failed) return a.failed - b.failed;
-    if (a.avg !== b.avg) return a.avg - b.avg;
-    return a.idx - b.idx;
-  });
+  const scored = cap.models.map((model, idx) => ({ model, idx }));
 
   // One stage deadline shared by every fallback attempt.
   const stageDeadline = Math.min(opts.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + opts.timeoutMs);
@@ -896,6 +913,13 @@ async function callWithLearning(
         }),
       );
       ctrl.abort();
+      // Attempt-level logging: race losers are recorded too, never
+      // hidden behind the winner.
+      for (const attempt of racers) {
+        if (attempt.model !== winner.model) {
+          opts.log?.add({ stage: opts.stage ?? cap.key, seat: cap.key, model: attempt.model, ms: winner.latencyMs, ok: false, detail: "race loser — aborted after the winner answered" });
+        }
+      }
       return winner;
     } catch {
       ctrl.abort();
@@ -909,7 +933,9 @@ async function callWithLearning(
       break;
     }
     const attemptsLeft = scored.length - i;
-    const sliceMs = attemptsLeft <= 1 ? remaining : Math.min(remaining, Math.max(5000, Math.floor(remaining * 0.65)));
+    // Slice the stage budget: first model about two-thirds, capped, so
+    // one hung model never starves the healthy fallbacks behind it.
+    const sliceMs = attemptsLeft <= 1 ? remaining : Math.min(remaining, opts.attemptCapMs ?? MAX_ATTEMPT_MS, Math.max(5000, Math.floor(remaining * 0.65)));
     const started = Date.now();
     try {
       const text = await callNvidiaChat(conn.apiKey, attempt.model, system, user, { ...opts, timeoutMs: sliceMs, deadlineAt: stageDeadline });
@@ -959,16 +985,642 @@ async function recordLearning(ctx: Ctx, userId: number, capabilityKey: string, m
 // The Divider AI — plan contract, validator, repair, fallback, fast path
 // ---------------------------------------------------------------------------
 
-type PlanPart = { capability: string; title: string; instruction: string };
-type Plan = { goal: string; parts: PlanPart[] };
+type PlanPart = {
+  capability: string;
+  title: string;
+  instruction: string;
+  // Completeness Engine: unique subtask ID (TASK 1, TASK 2, …), the
+  // ledger deliverables this subtask owns, and its defined expected
+  // output. Every ledger deliverable belongs to at least one subtask.
+  taskId?: string;
+  deliverableIds?: string[];
+  expectedOutput?: string;
+};
+type Plan = { goal: string; parts: PlanPart[]; ledger?: Ledger | null };
 
-function dividerSystem(allowedKeys: string[], cap: number): string {
+// ---------------------------------------------------------------------------
+// EKAM COMPLETENESS ENGINE (ChatGPT's fix for the dropped deliverables,
+// applied 2026-12-09). The tea-stall failure — budget and menu arrived,
+// menu prices and the slogan silently vanished — was a DIVIDE
+// orchestration and final-synthesis failure, not a model problem. This
+// engine runs on EVERY divided task, in this order:
+//   1. TASK COMPLETION LEDGER — before division, Nemotron extracts every
+//      requested deliverable (with quantities, units, format) into a
+//      ledger. A task is never complete merely because some specialist
+//      responses arrived.
+//   2. DIVIDE BY DELIVERABLES — every subtask carries a unique task ID
+//      (TASK 1, TASK 2, …), a defined expected output, and the ledger
+//      IDs it owns; every ledger deliverable belongs to at least one
+//      subtask (the plan validator rejects a plan that drops one).
+//      Constraints, quantities, units and formatting are preserved,
+//      never simplified or silently removed.
+//   3. STRUCTURED SPECIALIST RESULTS — specialists return JSON
+//      {task_id, status, deliverables:[{deliverable_id, content}],
+//      missing_fields:[]}, so a missing price or slogan is
+//      machine-checkable instead of buried in paragraphs.
+//   4. MANDATORY VALIDATION GATE — before synthesis, the Deliverable
+//      Validator compares the ACTUAL content against the ledger (five
+//      menu entries? every entry priced? slogan present? budget in
+//      rupees?), never trusting a specialist's "completed" status.
+//   5. AUTOMATIC RETRY, STRICT LIMIT — a part that failed or came back
+//      incomplete is retried once (MAX_RETRIES = 1) inside the overall
+//      request deadline; still incomplete after that, the missing
+//      section is explicitly reported, never silently dropped.
+//   6. ANTI-OMISSION SYNTHESIS — Nemotron's synthesis prompt (below)
+//      reads the original request, the ledger and all specialist
+//      results, preserves quantities/prices/units/formatting, never
+//      invents missing results, and names anything still missing.
+//      Completeness matters more than a shorter answer.
+// ---------------------------------------------------------------------------
+
+const MAX_RETRIES = 1;
+// Synthesis time kept in reserve while a completeness retry runs, so a
+// retry can never eat the whole request deadline.
+const SYNTHESIS_RESERVE_MS = 12000;
+
+type LedgerCheck = "present" | "count" | "price_each" | "currency" | "one_line";
+type LedgerItem = {
+  id: string;
+  deliverable: string;
+  quantity: number | null;
+  unit: string | null;
+  format: string | null;
+  checks: LedgerCheck[];
+};
+type Ledger = { items: LedgerItem[]; source: string };
+
+const LEDGER_CHECKS: LedgerCheck[] = ["present", "count", "price_each", "currency", "one_line"];
+
+function ledgerText(ledger: Ledger): string {
+  return ledger.items
+    .map((i) => {
+      const bits = [
+        i.quantity != null ? `quantity: ${i.quantity}` : "",
+        i.unit ? `unit: ${i.unit}` : "",
+        i.format ? `format: ${i.format}` : "",
+        `checks: ${i.checks.join(", ")}`,
+      ].filter(Boolean);
+      return `- ${i.id}: ${i.deliverable} (${bits.join("; ")})`;
+    })
+    .join("\n");
+}
+
+function parseLedgerText(text: string): LedgerItem[] | null {
+  let cleaned = text.trim();
+  const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence?.[1]) cleaned = fence[1].trim();
+  const anchor = cleaned.indexOf('"deliverables"');
+  const start = anchor >= 0 ? cleaned.lastIndexOf("{", anchor) : cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start >= 0 && end > start) cleaned = cleaned.slice(start, end + 1);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(cleaned);
+  } catch {
+    return null;
+  }
+  const list = (raw as { deliverables?: unknown })?.deliverables;
+  if (!Array.isArray(list) || list.length < 1 || list.length > 12) return null;
+  const items: LedgerItem[] = [];
+  for (const entry of list) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const e = entry as { deliverable?: unknown; quantity?: unknown; unit?: unknown; format?: unknown; checks?: unknown };
+    if (typeof e.deliverable !== "string" || !e.deliverable.trim()) return null;
+    const checksRaw = Array.isArray(e.checks) ? e.checks : [];
+    const checks = LEDGER_CHECKS.filter((c) => checksRaw.includes(c));
+    items.push({
+      id: `D${items.length + 1}`,
+      deliverable: e.deliverable.trim().slice(0, 200),
+      quantity: typeof e.quantity === "number" && Number.isFinite(e.quantity) && e.quantity > 0 ? Math.round(e.quantity) : null,
+      unit: typeof e.unit === "string" && e.unit.trim() ? e.unit.trim().slice(0, 60) : null,
+      format: typeof e.format === "string" && e.format.trim() ? e.format.trim().slice(0, 120) : null,
+      checks: checks.length > 0 ? checks : ["present"],
+    });
+  }
+  return items;
+}
+
+// Step 1: Nemotron extracts the ledger BEFORE anything divides the
+// task. If the extraction call itself fails, the ledger falls back to
+// the whole request as one deliverable and says so — division still
+// proceeds, and validation still runs against that ledger.
+async function extractLedger(
+  ctx: Ctx,
+  userId: number,
+  conn: NvidiaConn,
+  task: string,
+  cap: Capability,
+  opts?: { deadlineAt?: number; log?: ExecLog },
+): Promise<Ledger> {
+  const system = `You are Nemotron, the completeness keeper of EKAM. Your ONLY job is to extract EVERY deliverable the user explicitly requested into a task completion ledger, before the task is divided among specialists. You never do the work yourself and never write the answer.
+
+Rules:
+- One ledger entry per requested deliverable. Split compound asks: "five menu items with prices and a slogan" is THREE entries (the five items, a price for each item, the slogan) — a detail attached to an item (its price, its unit) is its own entry when it could be dropped separately.
+- Preserve every constraint exactly: quantities, units (rupees, dollars, kg…), formatting (one line, table, bullet list…), language, and named details. Never simplify, merge away, or silently remove a requirement. Never invent a deliverable the user did not ask for.
+- "quantity": the exact count requested (five items → 5), else null. "unit": the unit or currency requested, else null. "format": the requested shape, else null.
+- "checks": how completeness is machine-checked. Use "present" always; add "count" when an exact quantity of entries is requested; "price_each" when every entry must carry its own price; "currency" when amounts must be in a named currency; "one_line" when the deliverable must be exactly one line.
+- Answer with ONLY one JSON object: {"deliverables": [{"deliverable": "<what must be produced, with its constraints>", "quantity": <number or null>, "unit": "<unit or null>", "format": "<format or null>", "checks": ["present"]}]}
+- No text outside the JSON object.`;
+  try {
+    const res = await callWithLearning(ctx, userId, conn, cap, system, `Original request:\n\n${task}`, {
+      maxTokens: 1600,
+      temperature: 0.1,
+      timeoutMs: BUDGET_MS.ledger,
+      deadlineAt: opts?.deadlineAt,
+      log: opts?.log,
+      stage: "ledger",
+      // Race the flagship against its fallback inside the SAME budget:
+      // slicing the budget starved Nemotron (a reasoning model) at
+      // 65% and the extraction timed out before it could answer.
+      race: 2,
+    });
+    const items = parseLedgerText(res.text);
+    if (items) return { items, source: `extracted by Nemotron via ${routeLabelFor(res.model)}` };
+  } catch (e) {
+    opts?.log?.add({ stage: "ledger", ms: 0, ok: false, detail: (e instanceof Error ? e.message : String(e)).slice(0, 200) });
+    // fall through to the honest fallback ledger below
+  }
+  opts?.log?.add({ stage: "ledger", ms: 0, ok: false, detail: "extraction failed; whole-request fallback ledger" });
+  const heuristic = heuristicLedger(task);
+  return {
+    items: heuristic,
+    source: heuristic.length > 1
+      ? "deterministic fallback (Nemotron extraction did not answer; deliverables extracted by rule so completeness still operates)"
+      : "fallback (Nemotron extraction did not answer; the whole request is the one ledger entry)",
+  };
+}
+
+function isImageDeliverable(item: LedgerItem): boolean {
+  return /\b(image|picture|photo|poster|logo|illustration|drawing|painting|wallpaper|banner)\b/i.test(item.deliverable);
+}
+
+// Step 2 (coverage half): every ledger deliverable must belong to at
+// least one subtask. Picture deliverables are exempt here — the image
+// seat is not a divider capability; the picture part owns them.
+function uncoveredDeliverables(parts: Array<{ deliverableIds?: string[] }>, ledger: Ledger): LedgerItem[] {
+  const covered = new Set(parts.flatMap((p) => p.deliverableIds ?? []));
+  return ledger.items.filter((i) => !isImageDeliverable(i) && !covered.has(i.id));
+}
+
+// Step 3: the structured-result contract handed to every specialist on
+// a divided task.
+function structuredResultInstruction(part: { taskId?: string; deliverableIds?: string[]; expectedOutput?: string }, ledger: Ledger): string {
+  const mine = ledger.items.filter((i) => (part.deliverableIds ?? []).includes(i.id));
+  const owned = mine.length > 0 ? mine : ledger.items;
+  // Lean contract: reasoning specialists burn their token budget
+  // thinking before content appears, so the contract stays short and
+  // the content is plain text (menu-style entries stay objects so
+  // every price is machine-checkable).
+  return `Answer directly with ONLY this JSON object, no text outside it:
+{"task_id": "${part.taskId ?? "TASK"}", "status": "completed", "deliverables": [{"deliverable_id": "<id>", "content": "<the deliverable as text>"}], "missing_fields": []}
+Keep each deliverable brief and practical. One entry per deliverable you own: ${owned.map((i) => `${i.id}: ${i.deliverable}${i.quantity != null ? ` (quantity ${i.quantity})` : ""}${i.unit ? ` (unit ${i.unit})` : ""}${i.format ? ` (format ${i.format})` : ""}`).join("; ")}. Preserve quantities, prices, units and formatting exactly. Menu-style entries: content as an array of {"item": "...", "price": 15} objects. Name anything you cannot produce in "missing_fields".`;
+}
+
+type SpecialistResult = {
+  structured: boolean;
+  byDeliverable: Map<string, unknown>;
+  missingFields: string[];
+  rendered: string;
+};
+
+function renderDeliverableContent(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (typeof content === "number" || typeof content === "boolean") return String(content);
+  if (Array.isArray(content)) {
+    return content
+      .map((entry) => {
+        if (typeof entry === "string" || typeof entry === "number") return `- ${entry}`;
+        if (typeof entry === "object" && entry !== null) {
+          const obj = entry as Record<string, unknown>;
+          const main = obj.item ?? obj.name ?? obj.title ?? obj.label;
+          const price = obj.price ?? obj.cost ?? obj.amount;
+          const rest = Object.entries(obj)
+            .filter(([k]) => !["item", "name", "title", "label", "price", "cost", "amount"].includes(k))
+            .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`);
+          const head = main != null ? String(main) : rest.shift() ?? "";
+          const priceText = price != null ? ` — ${typeof price === "number" ? `₹${price}` : String(price)}` : "";
+          return `- ${head}${priceText}${rest.length > 0 ? ` (${rest.join("; ")})` : ""}`;
+        }
+        return `- ${String(entry)}`;
+      })
+      .join("\n");
+  }
+  if (typeof content === "object" && content !== null) {
+    return Object.entries(content as Record<string, unknown>)
+      .map(([k, v]) => `- ${k}: ${typeof v === "object" ? renderDeliverableContent(v).replace(/\n/g, "\n  ") : String(v)}`)
+      .join("\n");
+  }
+  return "";
+}
+
+function parseSpecialistResult(text: string, part: { deliverableIds?: string[] }, ledger: Ledger): SpecialistResult {
+  let cleaned = text.trim();
+  const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
+  if (fence?.[1]) cleaned = fence[1].trim();
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start >= 0 && end > start) {
+    try {
+      const raw = JSON.parse(cleaned.slice(start, end + 1)) as { deliverables?: unknown; missing_fields?: unknown };
+      if (Array.isArray(raw.deliverables)) {
+        const byDeliverable = new Map<string, unknown>();
+        for (const d of raw.deliverables) {
+          if (typeof d !== "object" || d === null) continue;
+          const entry = d as { deliverable_id?: unknown; content?: unknown };
+          if (typeof entry.deliverable_id === "string" && entry.content != null) {
+            byDeliverable.set(entry.deliverable_id.trim().toUpperCase(), entry.content);
+          }
+        }
+        if (byDeliverable.size > 0) {
+          const missingFields = Array.isArray(raw.missing_fields)
+            ? raw.missing_fields.filter((f): f is string => typeof f === "string")
+            : [];
+          const rendered = [...new Set(
+            ledger.items
+              .filter((i) => byDeliverable.has(i.id))
+              .map((i) => renderDeliverableContent(byDeliverable.get(i.id)))
+              .filter(Boolean),
+          )].join("\n\n");
+          return { structured: true, byDeliverable, missingFields, rendered: rendered || text.trim() };
+        }
+      }
+    } catch {
+      // Not structured JSON — fall through to the raw-text wrap below.
+    }
+  }
+  // The specialist answered in prose instead of the structured shape.
+  // Its words still count as content for the deliverables it owns, and
+  // the validator checks that content directly — nothing is discarded.
+  const byDeliverable = new Map<string, unknown>();
+  for (const id of part.deliverableIds ?? []) byDeliverable.set(id, text.trim());
+  return { structured: false, byDeliverable, missingFields: [], rendered: text.trim() };
+}
+
+// Step 4: the Deliverable Validator. It compares the ACTUAL content
+// against the ledger — entry counts, a price on every entry, currency
+// present, one-line shape — and never trusts a "completed" status.
+type ValidationMiss = { item: LedgerItem; reason: string; partIndex: number };
+type Validation = { missing: ValidationMiss[]; presentIds: Set<string>; report: string };
+
+const PRICE_RE = /(₹|Rs\.?|INR|rupees?|\$|dollars?|€|£)\s*\d|\d+\s*(₹|Rs\.?|INR|rupees?|dollars?)/i;
+const CURRENCY_RE = /₹|Rs\.?|INR|rupees?|\$|dollars?|€|£/i;
+
+function entryLines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => /^([-*•]|\d+[.)])\s+/.test(l));
+}
+
+function validateDeliverables(
+  ledger: Ledger,
+  results: Array<{ part: { deliverableIds?: string[] }; output: string | null; structured?: SpecialistResult | null }>,
+): Validation {
+  const missing: ValidationMiss[] = [];
+  const presentIds = new Set<string>();
+  for (const item of ledger.items) {
+    const ownerIndex = results.findIndex((r) => (r.part.deliverableIds ?? []).includes(item.id));
+    const owner = ownerIndex >= 0 ? results[ownerIndex] : undefined;
+    const content = owner?.structured?.byDeliverable.get(item.id);
+    let text = content != null ? renderDeliverableContent(content) : (owner?.output ?? "");
+    // Cross-deliverable evidence: if the owning part failed but another
+    // part's actual content satisfies this deliverable (menu prices
+    // inside the menu part), it is present — content decides, not labels.
+    if (!text.trim() && (item.checks.includes("price_each") || item.checks.includes("count"))) {
+      text = results.map((r) => r.output ?? "").filter(Boolean).join("\n");
+    }
+    const fail = (reason: string) => missing.push({ item, reason, partIndex: ownerIndex });
+    if (!text.trim()) {
+      fail("no content came back for it");
+      continue;
+    }
+    let ok = true;
+    for (const check of item.checks) {
+      if (check === "count" && item.quantity != null) {
+        const counted = Array.isArray(content) ? content.length : entryLines(text).length;
+        if (counted > 0 && counted !== item.quantity) {
+          fail(`only ${counted} of the ${item.quantity} requested entries came back`);
+          ok = false;
+        }
+      } else if (check === "price_each") {
+        if (Array.isArray(content)) {
+          const unpriced = content.filter((entry) => {
+            if (typeof entry === "object" && entry !== null) {
+              const obj = entry as Record<string, unknown>;
+              const price = obj.price ?? obj.cost ?? obj.amount;
+              return !(typeof price === "number" && price > 0) && !(typeof price === "string" && PRICE_RE.test(price));
+            }
+            return !PRICE_RE.test(String(entry));
+          });
+          if (content.length === 0 || unpriced.length > 0) {
+            fail(`${unpriced.length} of ${content.length} entries have no price`);
+            ok = false;
+          }
+        } else {
+          const lines = entryLines(text);
+          if (!PRICE_RE.test(text)) {
+            fail("no prices came back at all");
+            ok = false;
+          } else if (lines.length > 0 && lines.some((l) => !PRICE_RE.test(l))) {
+            fail("some entries have no price");
+            ok = false;
+          }
+        }
+      } else if (check === "currency") {
+        if (!CURRENCY_RE.test(text)) {
+          fail(`amounts are not shown in ${item.unit ?? "the requested currency"}`);
+          ok = false;
+        }
+      } else if (check === "one_line") {
+        const lines = text.split("\n").map((l) => l.trim()).filter(Boolean);
+        if (lines.length !== 1) {
+          fail("it did not come back as exactly one line");
+          ok = false;
+        }
+      }
+    }
+    if (ok) presentIds.add(item.id);
+  }
+  const report =
+    missing.length === 0
+      ? `Completeness validation: all ${ledger.items.length} ledger deliverable(s) present in the specialist content (${ledger.items.map((i) => i.id).join(", ")}).`
+      : `Completeness validation: ${presentIds.size} of ${ledger.items.length} ledger deliverable(s) present; missing — ${missing.map((m) => `${m.item.id} ${m.item.deliverable} (${m.reason})`).join("; ")}.`;
+  return { missing, presentIds, report };
+}
+
+// Step 6 (deterministic half): after synthesis, if a deliverable the
+// validator confirmed present was nevertheless dropped from the final
+// text (its prices, its currency, its one line), its specialist
+// content is appended verbatim under its own heading instead of being
+// silently lost.
+function finalOmissionGuard(
+  finalText: string,
+  ledger: Ledger,
+  results: Array<{ part: { deliverableIds?: string[] }; output: string | null; structured?: SpecialistResult | null }>,
+  validation: Validation,
+): string {
+  const appended: string[] = [];
+  const normalizedFinal = finalText.toLowerCase().replace(/\s+/g, " ");
+  for (const item of ledger.items) {
+    if (!validation.presentIds.has(item.id)) continue;
+    const owner = results.find((r) => (r.part.deliverableIds ?? []).includes(item.id));
+    const content = owner?.structured?.byDeliverable.get(item.id);
+    const text = content != null ? renderDeliverableContent(content) : (owner?.output ?? "");
+    if (!text.trim()) continue;
+    let dropped = false;
+    if (item.checks.includes("price_each") && PRICE_RE.test(text) && !PRICE_RE.test(finalText)) dropped = true;
+    if (item.checks.includes("currency") && CURRENCY_RE.test(text) && !CURRENCY_RE.test(finalText)) dropped = true;
+    if (item.checks.includes("one_line")) {
+      const line = text.trim().replace(/^["“]|["”]$/g, "").toLowerCase().replace(/\s+/g, " ");
+      if (line.length >= 4 && !normalizedFinal.includes(line)) dropped = true;
+    }
+    if (dropped) appended.push(`## ${item.deliverable}\n\n${text}`);
+  }
+  return appended.length > 0 ? `${finalText}\n\n${appended.join("\n\n")}` : finalText;
+}
+
+// Deterministic pre-routing (ChatGPT's third fix): count the
+// INDEPENDENT DELIVERABLES in the user's own words before relying on
+// Nemotron's mode decision. Three or more independent deliverables
+// that different specialists can complete = DIVIDE, forced — trip
+// itinerary + budget + packing list, business budget + menu + prices
+// + slogan, research + comparison + recommendations. Multiple SUBJECTS
+// are not multiple deliverables: "steel vs cotton" is one integrated
+// comparison and counts once, so SINGLE stays acceptable there.
+type DeliverableHit = { label: string; seat: string };
+const DELIVERABLE_PATTERNS: Array<{ label: string; seat: string; re: RegExp; suppressIf?: string[] }> = [
+  { label: "itinerary", seat: "planning", re: /\b(itinerary|day[- ]wise|day[- ]by[- ]day|trip|tour|travel|journey|vacation|holiday)\b/ },
+  { label: "packing list", seat: "general", re: /\bpacking( list)?\b/ },
+  { label: "budget", seat: "data", re: /\b(budget|cost breakdown|expense breakdown|expenses|estimated cost|total cost)\b/ },
+  { label: "menu", seat: "planning", re: /\bmenu\b/ },
+  { label: "prices", seat: "data", re: /\b(prices?|pricing|rate list)\b/ },
+  { label: "slogan", seat: "writing", re: /\b(slogan|tagline)\b/ },
+  { label: "research", seat: "research", re: /\b(research|findings|market study)\b/ },
+  { label: "comparison", seat: "research", re: /\b(comparison|compare|comparing|versus)\b|\bvs\.?(?=[\s,]|$)/ },
+  { label: "recommendations", seat: "research", re: /\b(recommendations?|recommend|suggestions?)\b/ },
+  { label: "summary", seat: "research", re: /\b(summary|summarise|summarize)\b/ },
+  { label: "translation", seat: "translation", re: /\b(translate|translation)\b/ },
+  { label: "poem", seat: "writing", re: /\b(poem|haiku|shayari)\b/ },
+  { label: "story", seat: "writing", re: /\b(story|stories)\b/ },
+  { label: "essay", seat: "writing", re: /\bessay\b/ },
+  { label: "letter", seat: "writing", re: /\bletter\b/ },
+  { label: "email", seat: "writing", re: /\b(email|e-mail)\b/ },
+  { label: "table", seat: "data", re: /\b(table|chart)\b/ },
+  { label: "schedule", seat: "planning", re: /\b(schedule|timetable|routine)\b/ },
+  { label: "code", seat: "code", re: /\b(html|css|javascript|typescript|python|java|c\+\+|code|coding|program|programming|website|web\s*app|webpage|function|script)\b/ },
+  { label: "picture", seat: "image_creation", re: /\b(images?|pictures?|photos?|posters?|logos?|illustrations?|drawings?|paintings?|wallpapers?)\b/ },
+  { label: "plan", seat: "planning", re: /\bplan\b/, suppressIf: ["itinerary"] },
+  { label: "list", seat: "planning", re: /\blist\b/, suppressIf: ["packing list", "menu", "prices"] },
+  { label: "names", seat: "writing", re: /\b(names|ideas)\b/, suppressIf: ["list", "menu"] },
+];
+
+function countDeliverables(text: string): { count: number; items: DeliverableHit[] } {
+  const t = text.toLowerCase();
+  const items: DeliverableHit[] = [];
+  for (const pattern of DELIVERABLE_PATTERNS) {
+    if (!pattern.re.test(t)) continue;
+    if (pattern.suppressIf?.some((label) => items.some((i) => i.label === label))) continue;
+    items.push({ label: pattern.label, seat: pattern.seat });
+  }
+  return { count: items.length, items };
+}
+
+// A multi-deliverable ask must never take the single-seat fast path —
+// that is how a poem-plus-translation or a budget-plus-menu-plus-slogan
+// loses a piece before division even starts.
+function looksMultiDeliverable(text: string): boolean {
+  return countDeliverables(text).count >= 2;
+}
+
+// Nemotron's completeness seats: the flagship extracts the ledger and
+// synthesises the final answer (ChatGPT's fix); proven fallbacks sit
+// behind it so a missed route never stops the engine.
+const LEDGER_CAP: Capability = { key: "ledger", label: "Nemotron — task completion ledger", servedBy: "connection", models: [LIGHTNING, FLAGSHIP], system: "" }; // Fast Nemotron first: the flagship reasoning model cannot answer the ledger prompt inside its 8s budget (live proof 2026-12-09).
+const SYNTHESIS_CAP: Capability = { key: "synthesis", label: "Nemotron — final synthesis", servedBy: "connection", models: [FLAGSHIP, LIGHTNING], system: "" };
+
+// Deterministic seat routing (ChatGPT's second fix): clear requests are
+// routed by rule BEFORE Nemotron's seat decision, so a specialist seat
+// is selected because the work belongs there — write/build/debug +
+// a programming language is CODE, profit/budget maths is DATA, a poem
+// is WRITING, translation is TRANSLATION, hard science is REASONING.
+// The override applies only to clear requests; everything else is the
+// brain's to classify.
+function deterministicSeat(text: string): string | null {
+  const t = text.trim().toLowerCase();
+  if (!t) return null;
+  if (routeIntent(t) === "code") return "code";
+  if (/\b(calculate|compute|work out)\b[^.?!]{0,60}\b(profit|loss|budget|emi|interest|tax|gst|discount|revenue|margin|salary|price|cost)\b/.test(t)) return "data";
+  if (/\b(translate|translation)\b/.test(t) && !/\b(poem|story|essay)\b/.test(t)) return "translation";
+  if (/\b(poem|haiku|shayari|story|essay|letter|email|slogan|tagline)\b/.test(t)) return "writing";
+  if (/\b(explain|what is|how does|why does)\b[^.?!]{0,60}\b(quantum|physics|chemistry|biology|relativity|gravity|evolution|photosynthesis|thermodynamics|calculus|algebra|geometry|trigonometry)\b/.test(t)) return "reasoning";
+  return null;
+}
+
+function seatForDeliverable(item: LedgerItem): string {
+  const t = item.deliverable.toLowerCase();
+  if (/\bpacking\b/.test(t)) return "general";
+  if (/\b(code|program|function|html|python|javascript|website|app)\b/.test(t)) return "code";
+  if (/\b(budget|cost|price|prices|table|chart|calculate|profit|expense|amount|total)\b/.test(t)) return "data";
+  if (/\b(slogan|tagline|poem|story|essay|letter|email|headline|caption|names|ideas)\b/.test(t)) return "writing";
+  if (/\b(translate|translation)\b/.test(t)) return "translation";
+  if (/\b(research|findings|comparison|compare|recommendations?|summary)\b/.test(t)) return "research";
+  if (/\b(menu|list|plan|itinerary|trip|travel|schedule|timetable|routine|items|options)\b/.test(t)) return "planning";
+  return "general";
+}
+
+// A failed Divider must never silently skip decomposition: when the
+// ledger holds several deliverables, divide deterministically by
+// deliverable, grouped by the seat each deliverable belongs to. When
+// the divide rule forced DIVIDE (three or more independent
+// deliverables), each deliverable gets its own subtask so specialists
+// execute them in parallel.
+function deterministicLedgerParts(ledger: Ledger, allowedKeys: string[], cap: number, perDeliverable = false, task?: string): PlanPart[] {
+  const seatOf = (item: LedgerItem): string => {
+    let seat = seatForDeliverable(item);
+    if (!allowedKeys.includes(seat)) seat = allowedKeys.includes("general") ? "general" : (allowedKeys[0] ?? "general");
+    return seat;
+  };
+  const items = ledger.items.filter((i) => !isImageDeliverable(i));
+  const groups: Array<[string, LedgerItem[]]> = [];
+  if (perDeliverable) {
+    for (const item of items) groups.push([seatOf(item), [item]]);
+  } else {
+    const bySeat = new Map<string, LedgerItem[]>();
+    for (const item of items) {
+      const seat = seatOf(item);
+      const list = bySeat.get(seat) ?? [];
+      list.push(item);
+      bySeat.set(seat, list);
+    }
+    groups.push(...bySeat.entries());
+    // Several deliverables on one seat still divide — one subtask each —
+    // instead of collapsing back to a single part.
+    if (groups.length === 1 && items.length > 1) {
+      groups.length = 0;
+      for (const item of items) groups.push([seatOf(item), [item]]);
+    }
+  }
+  // Respect the part cap without dropping a deliverable: overflow
+  // deliverables join the last part.
+  const capped = groups.slice(0, Math.max(1, cap));
+  if (groups.length > capped.length && capped.length > 0) {
+    const overflow = groups.slice(capped.length).flatMap(([, list]) => list);
+    capped[capped.length - 1]![1].push(...overflow);
+  }
+  return capped.map(([seat, list], i) => ({
+    capability: seat,
+    title: list.map((it) => it.deliverable).join(" + ").slice(0, 80),
+    instruction: `${task ? `For this request: ${task}\n\n` : ""}Produce exactly these deliverables, preserving every quantity, unit, price and format: ${list.map((it) => `${it.id}: ${it.deliverable}`).join("; ")}.`,
+    taskId: `TASK ${i + 1}`,
+    deliverableIds: list.map((it) => it.id),
+    expectedOutput: list.map((it) => `${it.id}: ${it.deliverable}`).join("; "),
+  }));
+}
+
+// The deterministic pre-routing count also guards the ledger: if
+// Nemotron's extraction collapsed a three-deliverable ask into one
+// whole-request entry, the counted deliverables become the ledger; if
+// it missed one, that deliverable is appended. Completeness never
+// depends on the extraction having noticed everything.
+function augmentLedgerWithDeliverables(ledger: Ledger, hits: DeliverableHit[]): Ledger {
+  if (hits.length < 3) return ledger;
+  const keywordFor = (label: string): RegExp => {
+    switch (label) {
+      case "itinerary": return /itinerary|trip|travel|day[- ]wise|day[- ]by[- ]day/i;
+      case "packing list": return /packing/i;
+      case "budget": return /budget|cost|expense/i;
+      case "prices": return /price|pricing/i;
+      case "slogan": return /slogan|tagline/i;
+      case "research": return /research|finding/i;
+      case "comparison": return /compar/i;
+      case "recommendations": return /recommend|suggest/i;
+      default: return new RegExp(label.split(" ")[0]!, "i");
+    }
+  };
+  if (ledger.items.length <= 1) {
+    return {
+      items: hits.map((hit, i) => ({
+        id: `D${i + 1}`,
+        deliverable: hit.label,
+        quantity: null,
+        unit: null,
+        format: null,
+        checks: ["present"] as LedgerCheck[],
+      })),
+      source: `${ledger.source}; deterministic pre-routing counted ${hits.length} independent deliverables (${hits.map((h) => h.label).join(", ")}) and they form the ledger`,
+    };
+  }
+  const items = [...ledger.items];
+  for (const hit of hits) {
+    if (!items.some((item) => keywordFor(hit.label).test(item.deliverable))) {
+      items.push({
+        id: `D${items.length + 1}`,
+        deliverable: hit.label,
+        quantity: null,
+        unit: null,
+        format: null,
+        checks: ["present"],
+      });
+    }
+  }
+  return items.length === ledger.items.length ? ledger : { items, source: `${ledger.source}; deterministic pre-routing added the deliverable(s) extraction missed` };
+}
+
+// Deterministic ledger fallback: only when Nemotron extraction itself
+// fails. A multi-deliverable request still gets a real ledger (budget /
+// menu+prices / slogan / poem / translation…), so division, validation
+// and retry operate instead of collapsing to one whole-request entry.
+function heuristicLedger(task: string): LedgerItem[] {
+  const t = task.toLowerCase();
+  const items: LedgerItem[] = [];
+  const add = (deliverable: string, quantity: number | null, unit: string | null, format: string | null, checks: LedgerCheck[]) => {
+    items.push({ id: `D${items.length + 1}`, deliverable, quantity, unit, format, checks });
+  };
+  const qtyWords: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+  const qtyMatch = t.match(/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\s+(menu\s+)?(items|options|names|points|steps|ideas)\b/);
+  const qty = qtyMatch ? (qtyWords[qtyMatch[1]!] ?? Number(qtyMatch[1])) : null;
+  if (/\b(itinerary|trip|tour|travel|journey|vacation|holiday)\b/.test(t)) add("itinerary", null, null, null, ["present"]);
+  if (/\b(budget|cost|expense|expenses)\b/.test(t)) {
+    add("itemized budget breakdown in rupees", null, "rupees", null, ["present", "currency"]);
+  }
+  if (/\b(menu|items|options)\b/.test(t)) {
+    add(qty ? `${qty} menu items` : "menu items", qty, null, null, qty ? ["present", "count"] : ["present"]);
+    if (/\b(price|prices|priced)\b/.test(t)) {
+      add("price for each menu item in rupees", qty, "rupees", null, ["present", "price_each"]);
+    }
+  } else if (/\b(price|prices)\b/.test(t)) {
+    add("prices in rupees", null, "rupees", null, ["present", "currency"]);
+  }
+  if (/\b(slogan|tagline)\b/.test(t)) add("one-line slogan", 1, null, "one line", ["present", "one_line"]);
+  if (/\b(poem|haiku|shayari)\b/.test(t)) add("poem", null, null, null, ["present"]);
+  if (/\b(translate|translation)\b/.test(t)) add("translation", null, null, null, ["present"]);
+  if (/\b(summary|summarise|summarize)\b/.test(t)) add("summary", null, null, null, ["present"]);
+  if (/\bpacking( list)?\b/.test(t)) add("packing list", null, null, null, ["present"]);
+  if (/\b(research|findings)\b/.test(t)) add("research", null, null, null, ["present"]);
+  if (/\b(comparison|compare|comparing)\b/.test(t)) add("comparison", null, null, null, ["present"]);
+  if (/\b(recommendations?|suggestions?)\b/.test(t)) add("recommendations", null, null, null, ["present"]);
+  if (/\b(schedule|timetable|routine)\b/.test(t)) add("schedule", null, null, null, ["present"]);
+  if (/\b(table|chart)\b/.test(t)) add("table", null, null, "table", ["present"]);
+  if (items.length < 2) {
+    return [{ id: "D1", deliverable: task.trim().slice(0, 200), quantity: null, unit: null, format: null, checks: ["present"] }];
+  }
+  return items;
+}
+
+
+function dividerSystem(allowedKeys: string[], cap: number, ledger?: Ledger | null, preRoute?: { count: number; items: DeliverableHit[] }): string {
   return `You are the Divider — the Boss of EKAM, a small elite team of AI specialists. Your ONLY job is to divide a task into parts and assign each part to the one specialist capability it belongs to. You never do any part of the work yourself and you never write the final answer.
 
 Capabilities you may use (exact keys): ${allowedKeys.join(", ")}.
 
+DIVIDE RULE (absolute): DIVIDE when the user requests three or more independent deliverables that can be completed by different specialists — for example trip itinerary + budget + packing list = DIVIDE; business budget + menu + prices + slogan = DIVIDE; research + comparison + recommendations = DIVIDE when separate outputs are requested. Distinguish multiple SUBJECTS from multiple DELIVERABLES: "steel vs cotton" is ONE integrated comparison, so SINGLE is acceptable there — two subjects do not make two deliverables. Never choose SINGLE merely because one model could theoretically produce every requested section. MULTIPLY only when the same question should be independently answered by multiple models and compared.
+When you divide, produce structured subtasks only, never final answers: specialists execute the subtasks in parallel and Nemotron synthesises the result.
+${preRoute ? `Deterministic pre-routing counted ${preRoute.count} independent deliverable(s) in the user's words${preRoute.items.length ? `: ${preRoute.items.map((i) => i.label).join(", ")}` : ""}.${preRoute.count >= 3 ? " That is three or more, so the plan MUST have at least two parts — a one-part plan is not allowed for this task." : ""}` : ""}
+${ledger ? `TASK COMPLETION LEDGER — every deliverable the user requested, extracted by Nemotron before division. Divide BY DELIVERABLES, not just topics: preserve all constraints, quantities, units, formatting and explicitly requested details; never simplify or silently remove a requirement. Every ledger deliverable must belong to at least one part (list its id in that part's "deliverable_ids"), and each part needs a defined "expected_output".
+${ledgerText(ledger)}
+` : ""}
 Rules:
-- Answer with ONLY a JSON object: {"goal": "<one-line goal>", "parts": [{"capability": "<key>", "title": "<short title>", "instruction": "<self-contained instruction>"}]}
+- Answer with ONLY a JSON object: {"goal": "<one-line goal>", "parts": [{"capability": "<key>", "title": "<short title>", "instruction": "<self-contained instruction>", "deliverable_ids": ["D1"], "expected_output": "<defined expected output, with quantities/units/format>"}]}
 - 1 to ${cap} parts. Each part has exactly ONE capability from the list above — never use a capability that is not listed.
 - Each instruction must be self-contained: the specialist sees only the goal line and its own instruction, never the other parts. Include everything that specialist needs.
 - Stop parts from colliding: if one part writes the words and another builds the thing, say so in each instruction (e.g. "Do not write any code", "Leave a placeholder for the headline").
@@ -978,28 +1630,45 @@ Rules:
 - No text outside the JSON object.`;
 }
 
-function validatePlan(raw: unknown, allowedKeys: string[], cap: number): Plan | null {
+function validatePlan(raw: unknown, allowedKeys: string[], cap: number, ledger?: Ledger | null, forcedDivide = false): Plan | null {
   if (typeof raw !== "object" || raw === null) return null;
   const obj = raw as { goal?: unknown; parts?: unknown };
   if (typeof obj.goal !== "string" || !obj.goal.trim()) return null;
   if (!Array.isArray(obj.parts) || obj.parts.length < 1 || obj.parts.length > cap) return null;
+  // The divide rule is deterministic: three or more independent
+  // deliverables may not collapse to a one-part plan.
+  if (forcedDivide && obj.parts.length < 2) return null;
   const allowed = new Set(allowedKeys);
   const parts: PlanPart[] = [];
   for (const p of obj.parts) {
     if (typeof p !== "object" || p === null) return null;
-    const part = p as { capability?: unknown; title?: unknown; instruction?: unknown };
+    const part = p as { capability?: unknown; title?: unknown; instruction?: unknown; deliverable_ids?: unknown; expected_output?: unknown };
     if (typeof part.capability !== "string" || !allowed.has(part.capability)) return null;
     if (typeof part.instruction !== "string" || !part.instruction.trim()) return null;
+    const validIds = new Set((ledger?.items ?? []).map((i) => i.id));
+    const deliverableIds = Array.isArray(part.deliverable_ids)
+      ? [...new Set(part.deliverable_ids.filter((d): d is string => typeof d === "string" && validIds.has(d.trim().toUpperCase())).map((d) => d.trim().toUpperCase()))]
+      : [];
     parts.push({
       capability: part.capability,
       title: typeof part.title === "string" && part.title.trim() ? part.title.trim().slice(0, 80) : "Part",
       instruction: part.instruction.trim(),
+      taskId: `TASK ${parts.length + 1}`,
+      deliverableIds,
+      expectedOutput: typeof part.expected_output === "string" && part.expected_output.trim() ? part.expected_output.trim().slice(0, 300) : undefined,
     });
   }
-  return { goal: obj.goal.trim().slice(0, 300), parts };
+  // Completeness gate on the plan itself: a divided plan that leaves a
+  // ledger deliverable owned by no subtask is invalid and gets the one
+  // repair retry — a requirement is never silently removed here.
+  if (ledger && parts.length > 1 && uncoveredDeliverables(parts, ledger).length > 0) return null;
+  if (ledger && parts.length === 1 && (parts[0]?.deliverableIds?.length ?? 0) === 0) {
+    parts[0]!.deliverableIds = ledger.items.map((i) => i.id);
+  }
+  return { goal: obj.goal.trim().slice(0, 300), parts, ledger: ledger ?? null };
 }
 
-function parsePlanText(text: string, allowedKeys: string[], cap: number): Plan | null {
+function parsePlanText(text: string, allowedKeys: string[], cap: number, ledger?: Ledger | null, forcedDivide = false): Plan | null {
   let cleaned = text.trim();
   const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fence?.[1]) cleaned = fence[1].trim();
@@ -1007,7 +1676,7 @@ function parsePlanText(text: string, allowedKeys: string[], cap: number): Plan |
   const end = cleaned.lastIndexOf("}");
   if (start >= 0 && end > start) cleaned = cleaned.slice(start, end + 1);
   try {
-    return validatePlan(JSON.parse(cleaned), allowedKeys, cap);
+    return validatePlan(JSON.parse(cleaned), allowedKeys, cap, ledger, forcedDivide);
   } catch {
     return null;
   }
@@ -1019,6 +1688,9 @@ function parsePlanText(text: string, allowedKeys: string[], cap: number): Plan |
 function fastPathPlan(task: string, allowedKeys: string[]): Plan | null {
   const t = task.trim();
   const lower = t.toLowerCase();
+  // Divide rule first: three or more independent deliverables never
+  // take a single-seat fast path, even when code-shaped.
+  if (countDeliverables(t).count >= 3) return null;
   // Routing priority 1: explicit code -> code seat SINGLE, never image,
   // never divided. Web-shaped asks get complete single-file HTML.
   if (routeIntent(t) === "code" && allowedKeys.includes("code")) {
@@ -1033,6 +1705,14 @@ function fastPathPlan(task: string, allowedKeys: string[]): Plan | null {
           : `${t}\n\nReturn complete, working code with a brief explanation.`,
       }],
     };
+  }
+  // A multi-deliverable ask (budget + menu + slogan, poem + translation)
+  // never takes the fast path — it goes to the ledger and the Divider.
+  if (looksMultiDeliverable(t)) return null;
+  // Deterministic seat routing for clear requests, before the brain.
+  const detSeat = deterministicSeat(t);
+  if (detSeat && allowedKeys.includes(detSeat) && t.length <= 400) {
+    return { goal: t.slice(0, 300), parts: [{ capability: detSeat, title: "Answer", instruction: t, taskId: "TASK 1" }] };
   }
   if (t.length > 220) return null;
   if (/\b(poem|haiku|shayari)\b/.test(lower) && allowedKeys.includes("writing")) {
@@ -1059,35 +1739,84 @@ function fastPathPlan(task: string, allowedKeys: string[]): Plan | null {
   return null;
 }
 
-const DIVIDER_CAP: Capability = CAP_BY_KEY.get("planning") ?? CAPABILITIES[0]!;
+// Divider (ChatGPT's third fix): Nemotron 3.5 Lightning primary
+// (about 15s), Nemotron 3 Ultra fallback (about 10s), tried in that
+// order, never raced. Qwen is out (404; newer Qwen free endpoints
+// also deprecated). The Divider produces structured subtasks, not
+// final answers; specialists execute in parallel, Nemotron synthesises.
+const DIVIDER_CAP: Capability = {
+  key: "divider",
+  label: "Divider — Lightning primary, Ultra fallback",
+  servedBy: "connection",
+  models: [LIGHTNING, FLAGSHIP],
+  system: "",
+};
 
-async function divideTask(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, settings: AdjustSettings, opts?: { deadlineAt?: number; log?: ExecLog; routeText?: string }): Promise<{ plan: Plan; note: string }> {
+async function divideTask(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, settings: AdjustSettings, opts?: { deadlineAt?: number; log?: ExecLog; routeText?: string }): Promise<{ plan: Plan; note: string; ledger: Ledger | null }> {
   const allowedKeys = settings.seats;
   const cap = partCapFor(settings);
   const budgets = budgetsFor(settings);
-  const system = dividerSystem(allowedKeys, cap);
   const routeText = opts?.routeText ?? task;
+  const preRoute = countDeliverables(routeText);
+  const forcedDivide = preRoute.count >= 3;
+  opts?.log?.add({ stage: "pre-routing", ms: 0, ok: true, detail: `countDeliverables=${preRoute.count} (${preRoute.items.map((i) => i.label).join(", ") || "none"})${forcedDivide ? " — DIVIDE forced by the divide rule" : ""}` });
 
   const fast = fastPathPlan(routeText, allowedKeys);
   if (fast) {
     if (routeText !== task && fast.parts[0]) fast.parts[0].instruction = `${task}\n\n${fast.parts[0].instruction}`;
-    return { plan: fast, note: routeIntent(routeText) === "code" ? "Explicit code request routed to the code seat (never image) — answered directly, no division." : "Simple message — answered directly by the best seat, no division needed." };
+    fast.parts.forEach((part, i) => { part.taskId = `TASK ${i + 1}`; });
+    return { plan: fast, ledger: null, note: routeIntent(routeText) === "code" ? "Explicit code request routed to the code seat (never image) — answered directly, no division." : "Simple message — answered directly by the best seat, no division needed." };
   }
 
-  // Qwen division: hard 10s budget shared by first call, fallbacks and
-  // repair. On timeout the task goes SINGLE to one specialist instead
-  // of hanging (the tea-stall fix).
+  // COMPLETENESS ENGINE step 1: Nemotron extracts the task completion
+  // ledger BEFORE the Divider splits anything. The ledger then
+  // governs division, specialist results, validation and synthesis.
+  // The deterministic count guards it: a collapsed extraction is
+  // replaced by the counted deliverables, a missed one appended.
+  const extracted = await extractLedger(ctx, userId, conn, routeText, LEDGER_CAP, { deadlineAt: opts?.deadlineAt, log: opts?.log });
+  const ledger = augmentLedgerWithDeliverables(extracted, preRoute.items);
+  const ledgerNote = `Completeness ledger (${ledger.source}): ${ledger.items.map((i) => `${i.id} ${i.deliverable}`).join("; ")}.`;
+  const system = dividerSystem(allowedKeys, cap, ledger, preRoute);
+
+  // Forced DIVIDE (three or more independent deliverables): the
+  // structured subtasks are built deterministically by rule, one per
+  // deliverable, and specialists start in parallel at once — the run
+  // never waits on a Divider call for a decision the rule already made.
+  if (forcedDivide) {
+    const parts = deterministicLedgerParts(ledger, allowedKeys, cap, true, routeText);
+    if (parts.length > 1) {
+      return {
+        plan: { goal: task.slice(0, 300), ledger, parts },
+        ledger,
+        note: `DIVIDE forced by deterministic pre-routing: countDeliverables=${preRoute.count} (${preRoute.items.map((i) => i.label).join(", ")}); structured subtasks built by rule, specialists execute in parallel, Nemotron synthesises. ${ledgerNote}`,
+      };
+    }
+  }
+
+  // Division: Lightning primary, Ultra fallback, shared 30s budget
+  // for first call, fallback and repair.
   const divisionDeadline = Math.min(opts?.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + BUDGET_MS.division);
-  const fallbackSingle = (why: string): { plan: Plan; note: string } => {
-    const fallbackKey = allowedKeys.includes("general") ? "general" : allowedKeys[0]!;
+  const fallbackSingle = (why: string): { plan: Plan; note: string; ledger: Ledger | null } => {
+    // A failed Divider never silently skips decomposition: with several
+    // ledger deliverables, divide deterministically by deliverable.
+    const ledgerParts = ledger.items.length >= 2 ? deterministicLedgerParts(ledger, allowedKeys, cap, forcedDivide, routeText) : [];
+    if (ledgerParts.length > 1) {
+      return {
+        plan: { goal: task.slice(0, 300), ledger, parts: ledgerParts },
+        ledger,
+        note: `Divider fallback — ${why}; decomposition was NOT skipped: the task was divided deterministically by ledger deliverable into ${ledgerParts.length} parts. ${ledgerNote}`,
+      };
+    }
+    const fallbackKey = looksMultiDeliverable(routeText) && allowedKeys.includes("planning") ? "planning" : allowedKeys.includes("general") ? "general" : allowedKeys[0]!;
     return {
-      plan: { goal: task.slice(0, 300), parts: [{ capability: fallbackKey, title: "Complete the task", instruction: task }] },
-      note: `SINGLE (safe fallback) — ${why}, so the whole task went to one specialist that is switched on.`,
+      plan: { goal: task.slice(0, 300), ledger, parts: [{ capability: fallbackKey, title: "Complete the task", instruction: task, taskId: "TASK 1", deliverableIds: ledger.items.map((i) => i.id), expectedOutput: ledger.items.map((i) => `${i.id}: ${i.deliverable}`).join("; ") }] },
+      ledger,
+      note: `SINGLE (safe fallback) — ${why}, so the whole task went to one specialist that is switched on. ${ledgerNote}`,
     };
   };
   let first: CallOutcome;
   try {
-    first = await callWithLearning(ctx, userId, conn, DIVIDER_CAP, system, `Task to divide:\n\n${task}`, {
+    first = await callWithLearning(ctx, userId, conn, DIVIDER_CAP, system, `Task to divide:\n\n${task}\n\nTask completion ledger (every deliverable must belong to at least one part):\n${ledgerText(ledger)}`, {
       maxTokens: budgets.dividerTokens,
       temperature: 0.3,
       timeoutMs: BUDGET_MS.division,
@@ -1098,8 +1827,8 @@ async function divideTask(ctx: Ctx, userId: number, conn: NvidiaConn, task: stri
   } catch {
     return fallbackSingle(`the Divider did not decide within its ${BUDGET_MS.division / 1000}s division budget`);
   }
-  const plan = parsePlanText(first.text, allowedKeys, cap);
-  if (plan) return { plan, note: `Divided by the Divider AI via ${routeLabelFor(first.model)} in ${(first.latencyMs / 1000).toFixed(1)}s.` };
+  const plan = parsePlanText(first.text, allowedKeys, cap, ledger, forcedDivide);
+  if (plan) return { plan, ledger, note: `Divided by the Divider AI via ${routeLabelFor(first.model)} in ${(first.latencyMs / 1000).toFixed(1)}s. ${ledgerNote}` };
 
   if (remainingMs(divisionDeadline) <= 1500) return fallbackSingle("the divider's plan failed validation and the division budget was used up");
   let repair: CallOutcome;
@@ -1110,14 +1839,14 @@ async function divideTask(ctx: Ctx, userId: number, conn: NvidiaConn, task: stri
       conn,
       DIVIDER_CAP,
       system,
-      `Task to divide:\n\n${task}\n\nYour previous answer was not valid — it may have used a capability that is switched off, or more parts than allowed. Answer again with ONLY the JSON object in the exact contract: {"goal": "...", "parts": [{"capability": "<one of: ${allowedKeys.join(", ")}>", "title": "...", "instruction": "..."}]} with 1-${cap} parts.`,
+      `Task to divide:\n\n${task}\n\nYour previous answer was not valid — it may have used a capability that is switched off, or more parts than allowed. Answer again with ONLY the JSON object in the exact contract: {"goal": "...", "parts": [{"capability": "<one of: ${allowedKeys.join(", ")}>", "title": "...", "instruction": "..."}]} with 1-${cap} parts, every ledger deliverable in at least one part's \"deliverable_ids\", and a defined \"expected_output\" per part. Ledger:\n${ledgerText(ledger)}`,
       { maxTokens: budgets.dividerTokens, temperature: 0.2, timeoutMs: BUDGET_MS.division, deadlineAt: divisionDeadline, log: opts?.log, stage: "division-repair" },
     );
   } catch {
     return fallbackSingle(`the divider's plan repair did not finish within its ${BUDGET_MS.division / 1000}s division budget`);
   }
-  const repaired = parsePlanText(repair.text, allowedKeys, cap);
-  if (repaired) return { plan: repaired, note: `Divided by the Divider AI via ${routeLabelFor(repair.model)} in ${(repair.latencyMs / 1000).toFixed(1)}s (plan repaired once by the validator).` };
+  const repaired = parsePlanText(repair.text, allowedKeys, cap, ledger, forcedDivide);
+  if (repaired) return { plan: repaired, ledger, note: `Divided by the Divider AI via ${routeLabelFor(repair.model)} in ${(repair.latencyMs / 1000).toFixed(1)}s (plan repaired once by the validator). ${ledgerNote}` };
 
   return fallbackSingle("the divider's plan failed validation twice");
 }
@@ -1126,8 +1855,8 @@ async function divideTask(ctx: Ctx, userId: number, conn: NvidiaConn, task: stri
 // The ONE Brain — one brain that decides, per task, whether EKAM should
 // DIVIDE the work or MULTIPLY it (founder's direction, 5 Dec 2026).
 // ONE single brain, not two: the flagship (Nemotron 3 Ultra) is both the
-// mode-decider and the judge. Qwen keeps dividing when the mode is
-// DIVIDE. The ONE Brain runs on the visitor's key through the same
+// mode-decider and the judge. Lightning divides (Ultra fallback) when
+// the mode is DIVIDE. The ONE Brain runs on the house key through the same
 // callWithLearning helper as everything else — no keys or endpoints
 // are hardcoded here.
 // ---------------------------------------------------------------------------
@@ -1136,18 +1865,18 @@ type OneBrainMode = "MULTIPLY" | "DIVIDE" | "SINGLE";
 
 type OneBrainDecision = { mode: OneBrainMode; capability: string | null; reason: string };
 
-// The ONE Brain's seat: the flagship only. Its learning record is never
-// written (the mode and judge calls are internal brain calls, not
-// specialist parts), so the flagship is always the model that answers.
+// The ONE Brain's seat: Nemotron 3 Ultra first, Lightning and Step 5
+// behind it, exact order. Its learning record is never written (the
+// mode and judge calls are internal brain calls, not specialist parts).
 const ONE_BRAIN_CAP: Capability = {
   key: "one_brain",
   label: "ONE Brain — divide or multiply",
   servedBy: "connection",
-  models: [FLAGSHIP],
+  models: [FLAGSHIP, LIGHTNING, STEP5],
   system: "",
 };
 
-function oneBrainSystem(allowedKeys: string[]): string {
+function oneBrainSystem(allowedKeys: string[], preRoute?: { count: number; items: DeliverableHit[] }): string {
   const capList = allowedKeys
     .map((k) => {
       const c = CAP_BY_KEY.get(k);
@@ -1162,6 +1891,9 @@ Decide exactly ONE mode:
 - MULTIPLY — this is ONE question whose answer matters most, so the SAME part should go to several models and the best answer picked. Use it when the user asks for the BEST, or the question is tricky with one checkable answer, or the decision is high-stakes.
 - DIVIDE — the task splits into DIFFERENT jobs for different specialists.
 - SINGLE — one trivial ask, one model is enough: a greeting, a simple fact, one small job. Never MULTIPLY a greeting or a simple fact.
+
+DIVIDE RULE (absolute): DIVIDE when the user requests three or more independent deliverables that can be completed by different specialists — for example trip itinerary + budget + packing list = DIVIDE; business budget + menu + prices + slogan = DIVIDE; research + comparison + recommendations = DIVIDE when separate outputs are requested. Distinguish multiple SUBJECTS from multiple DELIVERABLES: "steel vs cotton" is ONE integrated comparison, so SINGLE is acceptable there — two subjects do not make two deliverables. Never choose SINGLE merely because one model could theoretically produce every requested section. MULTIPLY only when the same question should be independently answered by multiple models and compared.
+${preRoute ? `Deterministic pre-routing counted ${preRoute.count} independent deliverable(s) in the user's words${preRoute.items.length ? `: ${preRoute.items.map((i) => i.label).join(", ")}` : ""}.${preRoute.count >= 3 ? " That is three or more, so you MUST choose DIVIDE — SINGLE and MULTIPLY are not allowed for this task." : ""}` : ""}
 
 Rules:
 - Answer with ONLY a JSON object: {"mode": "<MULTIPLY or DIVIDE or SINGLE>", "capability": "<one capability key from the list above, or null>", "reason": "<one short sentence>"}
@@ -1218,7 +1950,14 @@ async function decideOneBrainMode(
   exec?: { deadlineAt?: number; log?: ExecLog },
 ): Promise<{ decision: OneBrainDecision; note: string }> {
   const allowedKeys = settings.seats;
-  const system = oneBrainSystem(allowedKeys);
+  const preRoute = countDeliverables(task);
+  if (preRoute.count >= 3) {
+    return {
+      decision: { mode: "DIVIDE", capability: null, reason: `deterministic pre-routing counted ${preRoute.count} independent deliverables (${preRoute.items.map((i) => i.label).join(", ")})` },
+      note: `Divide rule: countDeliverables=${preRoute.count} (${preRoute.items.map((i) => i.label).join(", ")}) — DIVIDE forced before relying on Nemotron.`,
+    };
+  }
+  const system = oneBrainSystem(allowedKeys, preRoute);
   const user = `Task to decide:\n\n${task}`;
   // Brain classification: hard 8s budget shared by decision + repair.
   const classDeadline = Math.min(exec?.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + BUDGET_MS.brainClassification);
@@ -1254,7 +1993,7 @@ async function decideOneBrainMode(
     }
   }
 
-  // Safe fallback: DIVIDE — the current behaviour. Qwen divides as today.
+  // Safe fallback: DIVIDE — Lightning divides, Ultra behind it.
   return {
     decision: { mode: "DIVIDE", capability: null, reason: "" },
     note: "The ONE Brain's decision could not be read, so EKAM divided the task as usual.",
@@ -1410,9 +2149,11 @@ async function multiplyPart(
   };
 }
 
-const COMBINE_SYSTEM = `You are the Divider of EKAM, finishing a job you divided. Specialists have each completed one part of the task. Weave their parts into ONE final result for the user: complete, well-structured, no part boundaries showing, no mention of parts, specialists, routes or process. If a part failed, work gracefully with what exists and do not invent what is missing. Never include any model's internal reasoning, thinking, draft notes, or meta-commentary in the final result — only the finished work the user asked for.`;
+const COMBINE_SYSTEM = `You are Nemotron, the one brain of EKAM, finishing a job that was divided among specialists. Weave their parts into ONE final result for the user: complete, well-structured, no part boundaries showing, no mention of parts, specialists, routes or process. Never include any model's internal reasoning, thinking, draft notes, or meta-commentary in the final result — only the finished work the user asked for.
 
-async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, plan: Plan, parts: Array<{ capabilityLabel: string; title: string; output: string | null }>, settings: AdjustSettings, exec?: { deadlineAt?: number; log?: ExecLog }): Promise<{ text: string; note: string }> {
+ANTI-OMISSION RULE (absolute): read the original request, the task completion ledger and ALL specialist responses. Verify every requested deliverable in the ledger is represented in your final answer. Preserve quantities, prices, units and formatting exactly — five menu items stay five, every price stays attached to its item, amounts stay in their currency, a one-line slogan stays one line. Never silently omit a requested section. Never invent missing specialist results. If a deliverable is marked missing after retry, explicitly identify it as missing and distinguish completed sections from incomplete ones. Completeness matters more than a shorter answer.`;
+
+async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, plan: Plan, parts: Array<{ capabilityLabel: string; title: string; output: string | null }>, settings: AdjustSettings, exec?: { deadlineAt?: number; log?: ExecLog; ledger?: Ledger | null; validation?: Validation | null }): Promise<{ text: string; note: string }> {
   const done = parts.filter((p) => p.output);
   const failed = parts.filter((p) => !p.output);
   if (done.length === 1) {
@@ -1424,17 +2165,21 @@ async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: st
     };
   }
   const budgets = budgetsFor(settings);
-  const user = `Original task:\n${task}\n\nGoal: ${plan.goal}\n\nParts brought back:\n\n${done.map((p, i) => `--- Part ${i + 1} (${p.capabilityLabel}: ${p.title}) ---\n${p.output}`).join("\n\n")}${failed.length ? `\n\nParts that FAILED and are missing: ${failed.map((p) => p.title).join(", ")}. Do not invent them or pretend they exist.` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}\n\nWrite the one final result.`;
+  const ledgerBlock = exec?.ledger
+    ? `\n\nTask completion ledger — every deliverable below must appear in the final answer, with quantities, prices, units and formatting preserved:\n${ledgerText(exec.ledger)}${exec.validation ? `\n\nValidator report: ${exec.validation.report}${exec.validation.missing.length > 0 ? " The missing deliverable(s) must be explicitly identified as missing in the final answer — do not invent them." : ""}` : ""}`
+    : "";
+  const user = `Original task:\n${task}\n\nGoal: ${plan.goal}${ledgerBlock}\n\nParts brought back:\n\n${done.map((p, i) => `--- Part ${i + 1} (${p.capabilityLabel}: ${p.title}) ---\n${p.output}`).join("\n\n")}${failed.length ? `\n\nParts that FAILED and are missing: ${failed.map((p) => p.title).join(", ")}. Do not invent them or pretend they exist.` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}\n\nWrite the one final result.`;
   try {
-    const res = await callWithLearning(ctx, userId, conn, DIVIDER_CAP, COMBINE_SYSTEM, user, {
+    const res = await callWithLearning(ctx, userId, conn, SYNTHESIS_CAP, COMBINE_SYSTEM, user, {
       maxTokens: budgets.combineTokens,
       temperature: 0.5,
       timeoutMs: BUDGET_MS.synthesis,
       deadlineAt: exec?.deadlineAt,
       log: exec?.log,
       stage: "synthesis",
+      race: 2,
     });
-    return { text: res.text, note: `Combined by the Divider AI via ${routeLabelFor(res.model)} in ${(res.latencyMs / 1000).toFixed(1)}s (synthesis budget ${BUDGET_MS.synthesis / 1000}s).` };
+    return { text: res.text, note: `Combined by Nemotron via ${routeLabelFor(res.model)} in ${(res.latencyMs / 1000).toFixed(1)}s (synthesis budget ${BUDGET_MS.synthesis / 1000}s).` };
   } catch {
     return {
       text: done.map((p) => `## ${p.title}\n\n${p.output}`).join("\n\n"),
@@ -1442,6 +2187,271 @@ async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: st
     };
   }
 }
+
+async function readHealthConfig(ctx: Ctx, key: string): Promise<string | null> {
+  const row = await getFounderConfig(ctx, key).catch(() => null);
+  return row?.value ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// MODEL DIAGNOSIS + HEALTH MONITOR (ChatGPT's second fix, 2026-12-09).
+// EKAM was behaving like a Nemotron-only system: specialists were listed
+// in seats but never actually answering, and fallback hid it. A listed
+// specialist is not an answering specialist. Three facts are established
+// separately: (1) NVIDIA actually serves the model, (2) EKAM can call it
+// and parse usable text back, (3) routing selects the correct seat.
+// The diagnostic below calls each model DIRECTLY (never through Nemotron
+// or EKAM routing) on NVIDIA's documented hosted endpoint, model ID in
+// the JSON body, minimal prompt, and records model ID, HTTP status,
+// response time, error body, response content and parse status. A 200
+// alone is not success — usable generated text must come back.
+// ---------------------------------------------------------------------------
+
+type DiagnosticRecord = {
+  model: string;
+  seat: string;
+  httpStatus: number | null;
+  latencyMs: number;
+  ok: boolean;
+  parseStatus: string;
+  content: string;
+  error: string;
+  testedAt: string;
+};
+
+// Diagnostic candidates (ChatGPT's third fix): only the verified text
+// models plus GLM. Dead configurations (DeepSeek/Gemma/GPT-OSS 410,
+// Qwen 404, Mistral deprecated) are removed, not retested as active.
+// GLM keeps its configuration but is disabled for normal runs; its one
+// short direct test uses a small output limit and a 30s cap.
+const DIAGNOSTIC_CANDIDATES: Array<{ model: string; seat: string }> = [
+  { model: MINIMAX, seat: "code" },
+  { model: LAGUNA, seat: "code" },
+  { model: FLAGSHIP, seat: "brain" },
+  { model: LIGHTNING, seat: "divider" },
+  { model: STEP5, seat: "reasoning" },
+  { model: SUPER_VL, seat: "vision" },
+  { model: GLM_FLASH, seat: "disabled" },
+];
+
+function classifyHttpStatus(status: number): string {
+  if (status === 200) return "OK — validate generated text";
+  if (status === 202) return "ACCEPTED — asynchronous, poll for the result";
+  if (status === 400) return "BAD_REQUEST — fix the payload";
+  if (status === 401) return "UNAUTHORIZED — check the API key";
+  if (status === 402) return "PAYMENT_REQUIRED — check account access/credits";
+  if (status === 404) return "MODEL_UNAVAILABLE — model or endpoint not found, verify the exact model ID";
+  if (status === 410) return "GONE — model reached end of life";
+  if (status === 422) return "UNPROCESSABLE — check model parameters";
+  if (status === 429) return "RATE_LIMITED — back off and retry";
+  if (status === 500 || status === 503) return "SERVER_ERROR — retry or fall back";
+  return `HTTP_${status}`;
+}
+
+async function diagnoseOneModel(apiKey: string, model: string, seat: string): Promise<DiagnosticRecord> {
+  const started = Date.now();
+  const base: DiagnosticRecord = {
+    model, seat, httpStatus: null, latencyMs: 0, ok: false,
+    parseStatus: "not parsed", content: "", error: "", testedAt: new Date().toISOString(),
+  };
+  try {
+    const res = await fetchWithTimeout(NVIDIA_CHAT_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: "Reply with exactly: OK" }],
+        temperature: 0,
+        max_tokens: model === GLM_FLASH ? 64 : 512,
+      }),
+    }, model === GLM_FLASH || model === MINIMAX ? 30000 : 20000);
+    base.httpStatus = res.status;
+    base.latencyMs = Date.now() - started;
+    if (res.status === 202) {
+      const location = res.headers.get("location");
+      const body = await res.text().catch(() => "");
+      base.parseStatus = classifyHttpStatus(202);
+      base.error = `202 accepted${location ? `, poll ${location}` : ", no poll location returned"}: ${body.slice(0, 160)}`;
+      return base;
+    }
+    if (!res.ok) {
+      const body = await res.text().catch(() => "");
+      base.parseStatus = classifyHttpStatus(res.status);
+      base.error = body.slice(0, 300);
+      return base;
+    }
+    const json = (await res.json()) as OaiChatResponse;
+    const content = typeof json.choices?.[0]?.message?.content === "string" ? json.choices[0].message.content.trim() : "";
+    const reasoning = json.choices?.[0]?.message?.reasoning_content ?? json.choices?.[0]?.message?.reasoning ?? "";
+    base.content = content.slice(0, 120);
+    if (content) {
+      base.ok = true;
+      base.parseStatus = "parsed usable generated text";
+    } else {
+      base.parseStatus = reasoning ? "empty content (reasoning only) — NOT a success" : "empty response — NOT a success";
+      base.error = "HTTP 200 but no usable generated text in message.content";
+    }
+    return base;
+  } catch (e) {
+    base.latencyMs = Date.now() - started;
+    base.parseStatus = model === GLM_FLASH && base.latencyMs >= 29000
+      ? "exceeded the 30s GLM cap — disabled for normal EKAM runs"
+      : "timeout or network failure — record latency and fall back";
+    base.error = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+    return base;
+  }
+}
+
+async function runModelDiagnostics(apiKey: string): Promise<DiagnosticRecord[]> {
+  const seen = new Set<string>();
+  const targets: Array<{ model: string; seat: string }> = [];
+  for (const c of DIAGNOSTIC_CANDIDATES) {
+    if (!seen.has(c.model)) { seen.add(c.model); targets.push(c); }
+  }
+  for (const cap of CAPABILITIES) {
+    for (const model of cap.models) {
+      if (!seen.has(model) && cap.servedBy === "connection") {
+        seen.add(model);
+        targets.push({ model, seat: cap.key });
+      }
+    }
+  }
+  // Four at a time: sequential diagnosis of every model outruns the
+  // request window, and each model is still called directly and
+  // independently of EKAM routing.
+  const records: DiagnosticRecord[] = [];
+  for (let i = 0; i < targets.length; i += 4) {
+    records.push(...await Promise.all(targets.slice(i, i + 4).map((t) => diagnoseOneModel(apiKey, t.model, t.seat))));
+  }
+  return records;
+}
+
+// Acceptance simulation: force the named models unavailable and walk the
+// seat's chain in order, logging EVERY attempt — proving the next model
+// is actually called, not merely listed.
+async function simulateSeatChain(
+  apiKey: string,
+  capKey: string,
+  unavailable: string[],
+): Promise<Array<{ model: string; outcome: string; latencyMs: number; detail: string }>> {
+  const cap = CAP_BY_KEY.get(capKey);
+  const attempts: Array<{ model: string; outcome: string; latencyMs: number; detail: string }> = [];
+  if (!cap) return attempts;
+  for (const model of cap.models) {
+    if (unavailable.includes(model)) {
+      attempts.push({ model, outcome: "simulated unavailable — skipped", latencyMs: 0, detail: "forced failure for the acceptance test" });
+      continue;
+    }
+    const started = Date.now();
+    try {
+      const text = await callNvidiaChat(apiKey, model, "Reply with exactly: OK", "Reply with exactly: OK", {
+        maxTokens: 512, temperature: 0, timeoutMs: 30000,
+      });
+      attempts.push({ model, outcome: "answered (winner)", latencyMs: Date.now() - started, detail: text.slice(0, 80) });
+      return attempts;
+    } catch (e) {
+      attempts.push({ model, outcome: "failed", latencyMs: Date.now() - started, detail: (e instanceof Error ? e.message : String(e)).slice(0, 200) });
+    }
+  }
+  attempts.push({ model: "(none)", outcome: "all specialists unavailable — explicit fallback report", latencyMs: 0, detail: `Every model on the ${capKey} seat was unavailable; EKAM must say so, not hide behind Nemotron.` });
+  return attempts;
+}
+
+type ModelHealthRow = {
+  model: string;
+  seat: string;
+  seatLabel: string;
+  lastSuccessfulTest: string | null;
+  avgResponseMs: number | null;
+  failureCount: number;
+  successCount: number;
+  status: string;
+  bypassed: boolean;
+  diagnostic: string;
+};
+
+// The health monitor measures the actual specialist winner (learning
+// record: who really answered, who failed) plus the last independent
+// diagnostic — never merely whether EKAM produced an answer.
+async function buildModelHealth(ctx: Ctx): Promise<{ rows: ModelHealthRow[]; lastDiagnosticAt: string | null; dividerStatus: string }> {
+  const db = ctx.db<typeof schema>();
+  const stats = await db.select().from(schema.learningStats);
+  const byModel = new Map<string, { done: number; failed: number; totalMs: number; seats: Set<string> }>();
+  for (const st of stats) {
+    if (!st.routeClass.includes("/")) continue;
+    const cur = byModel.get(st.routeClass) ?? { done: 0, failed: 0, totalMs: 0, seats: new Set<string>() };
+    cur.done += st.done;
+    cur.failed += st.failed;
+    cur.totalMs += st.totalLatencyMs;
+    cur.seats.add(st.capabilityKey);
+    byModel.set(st.routeClass, cur);
+  }
+  let diagnostics: DiagnosticRecord[] = [];
+  let lastDiagnosticAt: string | null = null;
+  try {
+    const stored = await readHealthConfig(ctx, "model_health_json");
+    if (stored) {
+      const parsed = JSON.parse(stored) as { at?: string; records?: DiagnosticRecord[] };
+      diagnostics = Array.isArray(parsed.records) ? parsed.records : [];
+      lastDiagnosticAt = typeof parsed.at === "string" ? parsed.at : null;
+    }
+  } catch {
+    diagnostics = [];
+  }
+  // Only active models plus GLM (configuration kept, disabled) are
+  // shown; retired models from older stored diagnostics are filtered.
+  const activeModels = new Set<string>([GLM_FLASH]);
+  for (const cap of CAPABILITIES) for (const m of cap.models) activeModels.add(m);
+  diagnostics = diagnostics.filter((d) => activeModels.has(d.model));
+  const diagByModel = new Map(diagnostics.map((d) => [d.model, d]));
+  const rows: ModelHealthRow[] = [];
+  const seen = new Set<string>();
+  const pushRow = (model: string, seat: string, seatLabel: string) => {
+    const key = `${seat}:${model}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const agg = byModel.get(model);
+    const diag = diagByModel.get(model);
+    const successCount = agg?.done ?? 0;
+    const failureCount = agg?.failed ?? 0;
+    const status = diag
+      ? diag.ok
+        ? "available (diagnostic passed)"
+        : `unavailable — ${diag.parseStatus}`
+      : successCount > 0
+        ? "available (has answered real runs)"
+        : failureCount > 0
+          ? "failing in real runs — not yet diagnosed"
+          : "untested";
+    rows.push({
+      model,
+      seat,
+      seatLabel,
+      lastSuccessfulTest: diag?.ok ? diag.testedAt : null,
+      avgResponseMs: agg && agg.done > 0 ? Math.round(agg.totalMs / agg.done) : diag?.ok ? diag.latencyMs : null,
+      failureCount,
+      successCount,
+      status,
+      bypassed: (failureCount > 0 && successCount === 0) || (diag != null && !diag.ok),
+      diagnostic: diag ? `HTTP ${diag.httpStatus ?? "—"} · ${diag.latencyMs}ms · ${diag.parseStatus}${diag.error ? ` · ${diag.error.slice(0, 140)}` : ""}` : "no diagnostic yet — run the model diagnostic",
+    });
+  };
+  for (const cap of CAPABILITIES) {
+    if (cap.servedBy !== "connection") continue;
+    for (const model of cap.models) pushRow(model, cap.key, cap.label);
+  }
+  for (const d of diagnostics) {
+    if (!rows.some((r) => r.model === d.model)) pushRow(d.model, d.seat, d.seat);
+  }
+  const dividerDiag = diagnostics.find((d) => d.model === LIGHTNING);
+  const dividerStatus = dividerDiag
+    ? dividerDiag.ok
+      ? `Divider healthy — Nemotron 3.5 Lightning (primary) answered the diagnostic in ${dividerDiag.latencyMs}ms; Nemotron 3 Ultra is the fallback.`
+      : `Divider primary UNHEALTHY — ${dividerDiag.model}: ${dividerDiag.parseStatus}. Nemotron 3 Ultra fallback divides; a failed Divider never silently skips decomposition (ledger parts are divided deterministically).`
+    : "Divider not diagnosed yet — run the model diagnostic. Lightning is primary, Ultra fallback.";
+  return { rows, lastDiagnosticAt, dividerStatus };
+}
+
 
 // ---------------------------------------------------------------------------
 // Response shapes
@@ -2075,7 +3085,7 @@ export const Actions = {
           await db.insert(schema.chatMessages).values({
             chatId,
             role: "assistant",
-            content: `I couldn't make that picture just now — NVIDIA's image endpoint didn't serve it (${detail}), and no image was made. Everything else in EKAM still runs on your NVIDIA key as usual.`,
+            content: `Image generation is unavailable right now — FLUX 3 Image Klein was tried first and FLUX 2 Klein 4B as fallback, and neither served the picture (${detail}), so no image was made. Everything else in EKAM still runs on your NVIDIA key as usual.`,
           });
           ctx.invalidateQueries();
           return { ok: true, chatId, message: "Image generation didn't go through — the reply in the chat says so honestly." };
@@ -2111,7 +3121,7 @@ export const Actions = {
               honestNotes.push(
                 direct.kind === "image"
                   ? `The photo “${att.fileName}” is saved with your message, but ${direct.label} only makes new pictures — it can't use an attached photo.`
-                  : `I couldn't show the photo “${att.fileName}” to ${direct.label} — that model can't view photos, and no other model was called. It is saved with your message. Pick Brain, Nemotron 3.5 Super VL or GLM 5.3 Flash to ask about a photo.`,
+                  : `I couldn't show the photo “${att.fileName}” to ${direct.label} — that model can't view photos, and no other model was called. It is saved with your message. Pick Brain or Nemotron 3.5 Super VL to ask about a photo.`,
               );
             }
           } else if (kind === "image") {
@@ -2316,9 +3326,13 @@ export const Actions = {
         // by the brain inside its 8s budget.
         const classStarted = Date.now();
         const intent = routeIntent(args.content);
+        const preRoute = countDeliverables(args.content);
+        execLog.add({ stage: "pre-routing", ms: 0, ok: true, detail: `countDeliverables=${preRoute.count} (${preRoute.items.map((i) => i.label).join(", ") || "none"})` });
         const fastPlan = fastPathPlan(args.content, settings.seats);
         execLog.add({ stage: "brain-classification", seat: intent, ms: Date.now() - classStarted, ok: true, detail: `budget ${BUDGET_MS.brainClassification / 1000}s` });
-        const modeDecision = fastPlan
+        const modeDecision = preRoute.count >= 3
+          ? { decision: { mode: "DIVIDE" as const, capability: null, reason: "" }, note: `Divide rule: countDeliverables=${preRoute.count} (${preRoute.items.map((i) => i.label).join(", ")}) — DIVIDE forced by deterministic pre-routing.` }
+          : fastPlan
           ? { decision: { mode: "DIVIDE" as const, capability: null, reason: "" }, note: intent === "code" ? "Routing: explicit code request — code seat, never image." : "Routing: simple task — single seat, no division." }
           : await decideOneBrainMode(ctx, user.id, conn, taskForEngine, settings, { deadlineAt: overallDeadline, log: execLog });
         const modeNote = modeDecision.note;
@@ -2328,6 +3342,7 @@ export const Actions = {
         //    the one part the ONE Brain named for MULTIPLY / SINGLE.
         let plan: Plan;
         let dividerNote: string;
+        let ledger: Ledger | null = null;
         let multiplyOutcome: { text: string; model: string; latencyMs: number; note: string } | null = null;
         if (modeDecision.decision.mode === "MULTIPLY" && modeDecision.decision.capability) {
           const cap = CAP_BY_KEY.get(modeDecision.decision.capability)!;
@@ -2347,9 +3362,10 @@ export const Actions = {
           plan = { goal, parts: [{ capability: modeDecision.decision.capability, title: "Answer", instruction: taskForEngine }] };
           dividerNote = `${modeNote} ${settingsSummaryLine(settings)}`;
         } else {
-          // DIVIDE (or fallback): Qwen divides as today.
+          // DIVIDE (or fallback): Lightning divides, Ultra behind it.
           const divided = await divideTask(ctx, user.id, conn, taskForEngine, settings, { deadlineAt: overallDeadline, log: execLog, routeText: args.content });
           plan = divided.plan;
+          ledger = divided.ledger;
           dividerNote = `${modeNote} ${divided.note} ${settingsSummaryLine(settings)}`;
         }
         await db
@@ -2373,7 +3389,7 @@ export const Actions = {
         // Echo guard: a reply that only repeats the user's own words
         // counts as FAILED (it happened with short greetings on the
         // fast seat), is recorded as a failure, and is retried once on
-        // the flagship with a never-repeat instruction.
+        // the seat's own chain (excluding the echoing model).
         const normEcho = (s: string) => s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
         const isEchoOf = (reply: string, task: string): boolean => {
           const r = normEcho(reply);
@@ -2389,7 +3405,7 @@ export const Actions = {
         // partial results survive and missing parts are named.
         const settled = await Promise.allSettled(
           partRows.map(async ({ id, cap, part }) => {
-            const partDeadline = plan.parts.length === 1 ? overallDeadline - 1000 : Math.min(overallDeadline, Date.now() + BUDGET_MS.specialist);
+            const partDeadline = plan.parts.length === 1 ? overallDeadline - 1000 : Math.min(overallDeadline - 15000, Date.now() + 60000);
             if (multiplyOutcome) {
               // MULTIPLY already ran for this single part — the ONE
               // Brain judged the best answer. Record it like a normal
@@ -2398,23 +3414,33 @@ export const Actions = {
                 .update(schema.runParts)
                 .set({ status: "done", output: multiplyOutcome.text, routeLabel: routeLabelFor(multiplyOutcome.model), latencyMs: multiplyOutcome.latencyMs })
                 .where(eq(schema.runParts.id, id));
-              return { capabilityLabel: cap.label, title: part.title, output: multiplyOutcome.text as string | null };
+              return { capabilityLabel: cap.label, title: part.title, output: multiplyOutcome.text as string | null, part, structured: null as SpecialistResult | null };
             }
             const taskOnce = part.instruction.trim() === plan.goal.trim() ? plan.goal : `Goal: ${plan.goal}\n\nYour part: ${part.instruction}`;
-            const userMsg = `${taskOnce}${attachmentContext ? `\n\nMaterial the user attached to this message (read by the system from their files — use what applies to your part):\n${attachmentContext.slice(0, 6000)}` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}`;
+            const completenessBlock = ledger && plan.parts.length > 1 ? `\n\n${structuredResultInstruction(part, ledger)}` : "";
+            // Divided parts get the lean prompt only (instruction +
+            // completeness contract): reasoning specialists burn their
+            // budget thinking, so thinking/length notes are omitted.
+            const userMsg = plan.parts.length > 1
+              ? `${part.instruction}${attachmentContext ? `\n\nMaterial the user attached to this message (read by the system from their files — use what applies to your part):\n${attachmentContext.slice(0, 6000)}` : ""}${completenessBlock}`
+              : `${taskOnce}${attachmentContext ? `\n\nMaterial the user attached to this message (read by the system from their files — use what applies to your part):\n${attachmentContext.slice(0, 6000)}` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}${completenessBlock}`;
             try {
               let out = await callWithLearning(ctx, user.id, conn, cap, cap.system, userMsg, {
-                maxTokens: budgets.partTokens,
-                temperature: budgets.temperature,
+                maxTokens: plan.parts.length > 1 ? 1400 : budgets.partTokens,
+                temperature: plan.parts.length > 1 ? 0.4 : budgets.temperature,
                 timeoutMs: Math.max(BUDGET_MS.specialist, remainingMs(partDeadline)),
                 deadlineAt: partDeadline,
                 log: execLog,
                 stage: "specialist",
-                race: partRows.length === 1 ? 2 : 1,
+                // Exact verified chain order, one model at a time:
+                // racing would let a fallback beat the seat's chosen
+                // first model. Divided specialists get 45s before a
+                // fallback is asked; single runs keep the 30s cap.
+                attemptCapMs: plan.parts.length > 1 ? 45000 : undefined,
               });
               if (isEchoOf(out.text, plan.goal) || isEchoOf(out.text, part.instruction)) {
                 await recordLearning(ctx, user.id, cap.key, out.model, false, out.latencyMs);
-                const retry = await callWithLearning(ctx, user.id, conn, { ...cap, models: [FLAGSHIP] }, `${cap.system}\n\nNever repeat the user's own words back to them. Answer in your own words.`, userMsg, {
+                const retry = await callWithLearning(ctx, user.id, conn, { ...cap, models: cap.models.filter((m) => m !== out.model) }, `${cap.system}\n\nNever repeat the user's own words back to them. Answer in your own words.`, userMsg, {
                   maxTokens: budgets.partTokens,
                   temperature: budgets.temperature,
                   timeoutMs: Math.max(BUDGET_MS.specialist, remainingMs(partDeadline)),
@@ -2428,30 +3454,98 @@ export const Actions = {
                 } else {
                   if (retry) await recordLearning(ctx, user.id, cap.key, retry.model, false, retry.latencyMs);
                   await db.update(schema.runParts).set({ status: "failed", errorNote: "The specialist only repeated the task back, so its output was discarded." }).where(eq(schema.runParts.id, id));
-                  return { capabilityLabel: cap.label, title: part.title, output: null as string | null };
+                  return { capabilityLabel: cap.label, title: part.title, output: null as string | null, part, structured: null as SpecialistResult | null };
                 }
               } else {
                 await recordLearning(ctx, user.id, cap.key, out.model, true, out.latencyMs);
               }
+              // Completeness Engine step 3: a divided part's structured
+              // result is parsed and rendered; the structured form is
+              // kept for the validation gate.
+              const structured = ledger && plan.parts.length > 1 ? parseSpecialistResult(out.text, part, ledger) : null;
+              const outputText = structured ? structured.rendered : out.text;
               await db
                 .update(schema.runParts)
-                .set({ status: "done", output: out.text, routeLabel: routeLabelFor(out.model), latencyMs: out.latencyMs })
+                .set({ status: "done", output: outputText, routeLabel: routeLabelFor(out.model), latencyMs: out.latencyMs })
                 .where(eq(schema.runParts.id, id));
-              return { capabilityLabel: cap.label, title: part.title, output: out.text as string | null };
+              return { capabilityLabel: cap.label, title: part.title, output: outputText as string | null, part, structured };
             } catch (e) {
               const msg = e instanceof Error ? e.message.slice(0, 300) : "failed";
               const firstModel = cap.models[0];
               if (firstModel) await recordLearning(ctx, user.id, cap.key, firstModel, false, 0);
               await db.update(schema.runParts).set({ status: "failed", errorNote: msg }).where(eq(schema.runParts.id, id));
-              return { capabilityLabel: cap.label, title: part.title, output: null as string | null };
+              return { capabilityLabel: cap.label, title: part.title, output: null as string | null, part, structured: null as SpecialistResult | null };
             }
           }),
         );
         const results = settled.map((r, i) => {
           if (r.status === "fulfilled") return r.value;
           const row = partRows[i]!;
-          return { capabilityLabel: row.cap.label, title: row.part.title, output: null as string | null };
+          return { capabilityLabel: row.cap.label, title: row.part.title, output: null as string | null, part: row.part, structured: null as SpecialistResult | null };
         });
+
+
+        // COMPLETENESS ENGINE steps 4-5: mandatory validation gate
+        // BEFORE synthesis. The validator compares the actual specialist
+        // content against the ledger; a part that failed or came back
+        // incomplete is retried ONCE (MAX_RETRIES = 1) inside the
+        // overall deadline, keeping synthesis time in reserve.
+        let validation: Validation | null = null;
+        let completenessNote = "";
+        if (ledger && plan.parts.length > 1) {
+          validation = validateDeliverables(ledger, results);
+          execLog.add({ stage: "validation", ms: 0, ok: validation.missing.length === 0, detail: validation.report.slice(0, 200) });
+          const retryIndexes = [...new Set(validation.missing.map((m) => m.partIndex))].filter((i) => i >= 0 && partRows[i]);
+          const retryDeadline = overallDeadline - SYNTHESIS_RESERVE_MS;
+          if (validation.missing.length > 0 && retryIndexes.length > 0 && remainingMs(retryDeadline) > 4000) {
+            const retriedTitles: string[] = [];
+            await Promise.allSettled(
+              retryIndexes.map(async (i) => {
+                const row = partRows[i]!;
+                const misses = validation!.missing.filter((m) => m.partIndex === i);
+                retriedTitles.push(`${row.part.taskId ?? "TASK"} (${row.part.title})`);
+                const retryMsg = `Goal: ${plan.goal}\n\nYour part: ${row.part.instruction}\n\nCOMPLETENESS RETRY (the only retry allowed): the validator checked your previous result against the ledger and found it incomplete — ${misses.map((m) => `${m.item.id} ${m.item.deliverable}: ${m.reason}`).join("; ")}. Produce the COMPLETE result now, including every missing field (for example, a price on EVERY menu item).${results[i]?.output ? `\n\nYour previous result:\n${results[i]!.output}` : ""}\n\n${structuredResultInstruction(row.part, ledger)}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}`;
+                try {
+                  const out = await callWithLearning(ctx, user.id, conn, row.cap, row.cap.system, retryMsg, {
+                    maxTokens: 1400,
+                    temperature: budgets.temperature,
+                    timeoutMs: Math.max(1000, remainingMs(retryDeadline)),
+                    deadlineAt: retryDeadline,
+                    log: execLog,
+                    stage: "completeness-retry",
+                  });
+                  const structured = parseSpecialistResult(out.text, row.part, ledger);
+                  const merged = new Map(results[i]?.structured?.byDeliverable ?? []);
+                  for (const [k, v] of structured.byDeliverable) merged.set(k, v);
+                  const mergedStructured: SpecialistResult = {
+                    structured: true,
+                    byDeliverable: merged,
+                    missingFields: structured.missingFields,
+                    rendered: [...new Set(ledger.items.filter((it) => merged.has(it.id)).map((it) => renderDeliverableContent(merged.get(it.id))).filter(Boolean))].join("\n\n") || structured.rendered,
+                  };
+                  await recordLearning(ctx, user.id, row.cap.key, out.model, true, out.latencyMs);
+                  await db
+                    .update(schema.runParts)
+                    .set({ status: "done", output: mergedStructured.rendered, routeLabel: routeLabelFor(out.model), latencyMs: out.latencyMs, errorNote: `Completeness retry (1 of ${MAX_RETRIES}) after validation found: ${misses.map((m) => `${m.item.id} ${m.reason}`).join("; ")}` })
+                    .where(eq(schema.runParts.id, row.id));
+                  results[i] = { capabilityLabel: row.cap.label, title: row.part.title, output: mergedStructured.rendered, part: row.part, structured: mergedStructured };
+                } catch (e) {
+                  const msg = e instanceof Error ? e.message.slice(0, 300) : "failed";
+                  await recordLearning(ctx, user.id, row.cap.key, row.cap.models[0] ?? row.cap.key, false, 0);
+                  if (!results[i]?.output) {
+                    await db.update(schema.runParts).set({ status: "failed", errorNote: `Completeness retry (1 of ${MAX_RETRIES}) also failed: ${msg}` }).where(eq(schema.runParts.id, row.id));
+                  }
+                }
+              }),
+            );
+            validation = validateDeliverables(ledger, results);
+            completenessNote = ` Completeness retry (max ${MAX_RETRIES}) ran for ${retriedTitles.join(", ")} inside the request deadline. ${validation.report}`;
+          } else if (validation.missing.length > 0) {
+            completenessNote = ` No completeness retry was possible inside the request deadline. ${validation.report}`;
+          } else {
+            completenessNote = ` ${validation.report}`;
+          }
+        }
 
         const doneCount = results.filter((r) => r.output).length;
         if (doneCount === 0) {
@@ -2464,12 +3558,19 @@ export const Actions = {
         // 3. Auto-combine into one reply. Any honest attachment notes
         //    (an unseen photo, an unreadable document) are appended to
         //    the reply itself — stated, never hidden.
-        const combined = await combineParts(ctx, user.id, conn, taskForEngine, plan, results, settings, { deadlineAt: overallDeadline, log: execLog });
+        const combined = await combineParts(ctx, user.id, conn, taskForEngine, plan, results, settings, { deadlineAt: overallDeadline, log: execLog, ledger, validation });
+        combined.note = `${combined.note}${completenessNote}`;
+        if (ledger && validation && plan.parts.length > 1) {
+          combined.text = finalOmissionGuard(combined.text, ledger, results, validation);
+        }
         const failedTitles = results.filter((r) => !r.output).map((r) => r.title);
-        const partialNote = failedTitles.length > 0 && doneCount > 0 && plan.parts.length > 1
+        const missingNote = ledger && validation && validation.missing.length > 0 && plan.parts.length > 1
+          ? [`Missing: ${validation.missing.map((m) => `${m.item.deliverable} (${m.reason})`).join("; ")}. The completed sections are above; the missing part wasn't invented. Ask again for that part if you still need it.`]
+          : [];
+        const partialNote = failedTitles.length > 0 && doneCount > 0 && plan.parts.length > 1 && missingNote.length === 0
           ? [`One part couldn't be finished this time (${failedTitles.join(", ")}) — the rest is above, and the missing part wasn't invented. Ask again for that part if you still need it.`]
           : [];
-        const allNotes = [...honestNotes, ...partialNote];
+        const allNotes = [...honestNotes, ...missingNote, ...partialNote];
         const replyText = allNotes.length > 0 ? `${combined.text}\n\n${allNotes.join("\n")}` : combined.text;
         // Final safety net: a bare echo of the user's own message never
         // ships as the reply.
@@ -2541,6 +3642,80 @@ export const Actions = {
       const user = await userForToken(ctx, args.token);
       if (!user) return { run: null };
       return { run: await loadRun(ctx, args.runId, user.id) };
+    },
+  }),
+
+  getModelHealth: defineAction({
+    description: "EKAM Model Health Monitor: per model and seat, last successful diagnostic test, average response time, success/failure counts from real runs, availability status and whether the model is being bypassed, plus separate Divider health.",
+    request: z.object({}),
+    response: z.object({
+      rows: z.array(z.object({
+        model: z.string(), seat: z.string(), seatLabel: z.string(),
+        lastSuccessfulTest: z.string().nullable(), avgResponseMs: z.number().nullable(),
+        failureCount: z.number(), successCount: z.number(), status: z.string(),
+        bypassed: z.boolean(), diagnostic: z.string(),
+      })),
+      lastDiagnosticAt: z.string().nullable(),
+      dividerStatus: z.string(),
+      simulations: z.array(z.object({
+        scenario: z.string(),
+        attempts: z.array(z.object({ model: z.string(), outcome: z.string(), latencyMs: z.number(), detail: z.string() })),
+      })),
+    }),
+    async handler(ctx) {
+      const health = await buildModelHealth(ctx);
+      let simulations: Array<{ scenario: string; attempts: Array<{ model: string; outcome: string; latencyMs: number; detail: string }> }> = [];
+      try {
+        const stored = await readHealthConfig(ctx, "model_health_json");
+        if (stored) {
+          const parsed = JSON.parse(stored) as { simulations?: typeof simulations };
+          if (Array.isArray(parsed.simulations)) simulations = parsed.simulations;
+        }
+      } catch { simulations = []; }
+      return { ...health, simulations };
+    },
+  }),
+
+  runModelDiagnostic: defineAction({
+    description: "Run the independent NVIDIA model diagnostic: call every candidate and seated model directly on the hosted endpoint with a minimal prompt, record HTTP status, latency, error body, content and parse status, run the code-seat failure simulations, and store the results for the Model Health Monitor. Bounded to once an hour so the house key is not spent on repeated diagnostics.",
+    request: z.object({}),
+    response: z.object({
+      ok: z.boolean(),
+      message: z.string(),
+      records: z.array(z.object({
+        model: z.string(), seat: z.string(), httpStatus: z.number().nullable(), latencyMs: z.number(),
+        ok: z.boolean(), parseStatus: z.string(), content: z.string(), error: z.string(), testedAt: z.string(),
+      })),
+      simulations: z.array(z.object({
+        scenario: z.string(),
+        attempts: z.array(z.object({ model: z.string(), outcome: z.string(), latencyMs: z.number(), detail: z.string() })),
+      })),
+    }),
+    async handler(ctx) {
+      const conn = await houseConn(ctx);
+      if (!conn) return { ok: false, message: "EKAM's brain key isn't connected yet — the diagnostic needs the house key.", records: [], simulations: [] };
+      try {
+        const stored = await readHealthConfig(ctx, "model_health_json");
+        if (stored) {
+          const parsed = JSON.parse(stored) as { at?: string; version?: number; records?: DiagnosticRecord[]; simulations?: Array<{ scenario: string; attempts: Array<{ model: string; outcome: string; latencyMs: number; detail: string }> }> };
+          const at = parsed.at ? Date.parse(parsed.at) : 0;
+          if (at && parsed.version === 6 && Date.now() - at < 60 * 60 * 1000 && Array.isArray(parsed.records)) {
+            return { ok: true, message: "Diagnostic already ran within the last hour — showing its stored results so the house key is not spent again.", records: parsed.records, simulations: parsed.simulations ?? [] };
+          }
+        }
+      } catch { /* run fresh below */ }
+      const records = await runModelDiagnostics(conn.apiKey);
+      const codeSeat = CAP_BY_KEY.get("code");
+      const first = codeSeat?.models[0] ?? "";
+      const second = codeSeat?.models[1] ?? "";
+      const simulations = [
+        { scenario: `Code seat with ${first} unavailable`, attempts: await simulateSeatChain(conn.apiKey, "code", [first]) },
+        { scenario: `Code seat with ${first} and ${second} unavailable`, attempts: await simulateSeatChain(conn.apiKey, "code", [first, second]) },
+      ];
+      await setFounderConfig(ctx, "model_health_json", JSON.stringify({ at: new Date().toISOString(), version: 6, records, simulations }), null);
+      ctx.invalidateQueries();
+      const healthy = records.filter((r) => r.ok).length;
+      return { ok: true, message: `Diagnostic complete: ${healthy} of ${records.length} models answered with usable text. Results are in the Model Health Monitor.`, records, simulations };
     },
   }),
 
