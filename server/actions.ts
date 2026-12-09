@@ -171,6 +171,34 @@ const CAPABILITIES: Capability[] = [
 const CAP_BY_KEY = new Map(CAPABILITIES.map((c) => [c.key, c]));
 const DIVIDER_KEYS = CAPABILITIES.filter((c) => c.servedBy === "connection").map((c) => c.key);
 
+// Model picker (founder's direction, 2026-12-09 — "like Perplexity have
+// select the model to answer … when one model is selected it should only
+// answer, it doesn't go to brain, and in that one should be like Brain
+// option, after selecting that EKAM work normally"). Brain = EKAM
+// normally (the one brain decides Single, Divide or Multiply). Any
+// other choice is DIRECT: only that one model is called — no brain, no
+// divide/multiply/combine/judge, and no fallback if it fails.
+type PickerModel = { id: string; label: string; hint: string; kind: "text" | "image"; vision: boolean };
+const PICKER_MODELS: PickerModel[] = [
+  { id: FLAGSHIP, label: "Nemotron 3 Ultra", hint: "Deepest reasoning — the flagship", kind: "text", vision: false },
+  { id: STEP5, label: "Step 5 Preview", hint: "Long research, experimental flagship", kind: "text", vision: false },
+  { id: MISTRAL_LARGE, label: "Mistral Large 4", hint: "Documents and strong all-round work", kind: "text", vision: false },
+  { id: MINIMAX, label: "MiniMax M3.1 Flash", hint: "Coding, fast with long memory", kind: "text", vision: false },
+  { id: DEEPSEEK_FLASH, label: "DeepSeek V4.1 Flash", hint: "Reasoning and maths", kind: "text", vision: false },
+  { id: GLM_FLASH, label: "GLM 5.3 Flash", hint: "Fast writing, can see photos", kind: "text", vision: true },
+  { id: SUPER_VL, label: "Nemotron 3.5 Super VL", hint: "Vision — seeing photos and screenshots", kind: "text", vision: true },
+  { id: GEMMA4, label: "Gemma 4", hint: "Everyday questions", kind: "text", vision: false },
+  { id: LIGHTNING, label: "Nemotron 3.5 Lightning", hint: "Fastest replies", kind: "text", vision: false },
+  { id: QWEN_DIVIDER, label: "Qwen2.5 7B Instruct", hint: "Small fast model — the divider mind", kind: "text", vision: false },
+  { id: LAGUNA, label: "Laguna XS 2.1", hint: "Coding backup", kind: "text", vision: false },
+  { id: GPT_OSS, label: "GPT-OSS 20B", hint: "Compact reasoning backup", kind: "text", vision: false },
+  { id: FLUX_KLEIN, label: "FLUX.3 Image Klein", hint: "Picture model — makes images only", kind: "image", vision: false },
+  { id: FLUX2_KLEIN, label: "FLUX.2 Klein 4B", hint: "Picture model — strong and fast", kind: "image", vision: false },
+  { id: FLUX_SCHNELL, label: "FLUX.1 Schnell", hint: "Picture model — fastest pictures", kind: "image", vision: false },
+  { id: FLUX_DEV, label: "FLUX.1 Dev", hint: "Picture model — quality pictures", kind: "image", vision: false },
+];
+const PICKER_BY_ID = new Map(PICKER_MODELS.map((m) => [m.id, m]));
+
 // ---------------------------------------------------------------------------
 // Adjust — the user's talking controls for chat. Per user, persisted, and
 // they genuinely govern every reply:
@@ -270,13 +298,68 @@ async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+// Strict time budgets (ChatGPT's fixes, applied 2026-12-09, mirrored
+// from the artifact): brain classification 8s, Qwen division 10s, each
+// specialist 35s, synthesis/judge 20s, image 75s, overall request 90s.
+// Enforced with AbortController; fallback attempts SHARE their stage
+// budget — a second model never restarts the clock. One exception,
+// proven live: a SINGLE part is the whole job (no division/synthesis
+// spent), so it may use the unused allocation inside the 90s cap.
+const BUDGET_MS = {
+  brainClassification: 8000,
+  division: 10000,
+  specialist: 35000,
+  synthesis: 20000,
+  image: 75000,
+  overall: 90000,
+} as const;
+
+function remainingMs(deadlineAt: number | undefined): number {
+  return deadlineAt == null ? Number.POSITIVE_INFINITY : deadlineAt - Date.now();
+}
+
+// Execution log for one run: route, seats/models called, ms per part.
+// One JSON line to the server log + summary in "How this was made".
+// Never contains the key or the user's message text.
+type ExecEntry = { stage: string; seat?: string; model?: string; ms: number; ok: boolean; detail?: string };
+type ExecLog = {
+  route: string;
+  startedAt: number;
+  entries: ExecEntry[];
+  add: (e: ExecEntry) => void;
+  summary: () => string;
+  flush: (status: string) => void;
+};
+function createExecLog(route: string): ExecLog {
+  const log: ExecLog = {
+    route,
+    startedAt: Date.now(),
+    entries: [],
+    add(e) { log.entries.push(e); },
+    summary() {
+      const parts = log.entries.map((e) => `${e.stage}${e.seat ? `/${e.seat}` : ""}${e.model ? `/${e.model}` : ""} ${(e.ms / 1000).toFixed(1)}s${e.ok ? "" : " (failed)"}`);
+      return `Execution log — route: ${log.route}; total ${((Date.now() - log.startedAt) / 1000).toFixed(1)}s${parts.length ? `; ${parts.join("; ")}` : ""}.`;
+    },
+    flush(status) {
+      console.log(JSON.stringify({ ekamRun: true, route: log.route, status, totalMs: Date.now() - log.startedAt, entries: log.entries }));
+    },
+  };
+  return log;
+}
+
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number, deadlineAt?: number, externalSignal?: AbortSignal): Promise<Response> {
+  const budget = Math.min(timeoutMs, remainingMs(deadlineAt));
+  if (budget <= 250) throw new Error("Time budget for this stage is used up");
   const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  if (externalSignal) {
+    if (externalSignal.aborted) ctrl.abort();
+    else externalSignal.addEventListener("abort", () => ctrl.abort(), { once: true });
+  }
+  const t = setTimeout(() => ctrl.abort(), budget);
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
   } catch (e) {
-    if (e instanceof Error && e.name === "AbortError") throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)}s`);
+    if (e instanceof Error && e.name === "AbortError") throw new Error(`Timed out after ${(budget / 1000).toFixed(1)}s (stage budget)`);
     throw e;
   } finally {
     clearTimeout(t);
@@ -356,7 +439,14 @@ function extractOaiText(json: OaiChatResponse): string {
   return content;
 }
 
-async function callNvidiaChat(apiKey: string, model: string, system: string, user: string, opts: { maxTokens: number; temperature: number; timeoutMs: number }): Promise<string> {
+async function callNvidiaChat(apiKey: string, model: string, system: string, user: string, opts: { maxTokens: number; temperature: number; timeoutMs: number; deadlineAt?: number; signal?: AbortSignal; images?: Array<{ mimeType: string; dataBase64: string }> }): Promise<string> {
+  const userContent =
+    opts.images && opts.images.length > 0
+      ? [
+          { type: "text", text: user },
+          ...opts.images.map((img) => ({ type: "image_url", image_url: { url: `data:${img.mimeType};base64,${img.dataBase64}` } })),
+        ]
+      : user;
   const res = await fetchWithTimeout(NVIDIA_CHAT_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
@@ -364,12 +454,12 @@ async function callNvidiaChat(apiKey: string, model: string, system: string, use
       model,
       messages: [
         { role: "system", content: system },
-        { role: "user", content: user },
+        { role: "user", content: userContent },
       ],
       temperature: opts.temperature,
       max_tokens: opts.maxTokens,
     }),
-  }, opts.timeoutMs);
+  }, opts.timeoutMs, opts.deadlineAt, opts.signal);
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     throw new Error(`HTTP ${res.status}${body ? `: ${body.slice(0, 140)}` : ""}`);
@@ -469,9 +559,28 @@ function shortNvidiaImageError(model: string, status: number, body: string): str
   return `${model}: HTTP ${status}${body ? `: ${body.slice(0, 120)}` : ""}`;
 }
 
-async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ bytes: Uint8Array; contentType: string; model: string }> {
+// NVIDIA image formats must never be mixed (ChatGPT's fix, verified
+// 2026-12-09): ONLY format A — POST https://ai.api.nvidia.com/v1/genai/
+// <model> with the per-model body and artifacts[0].base64 response, key
+// as Authorization: Bearer. Format B (OpenAI-compatible POST
+// /v1/images/generations) probed the same day answered plain
+// "404 page not found" on NVIDIA's integrate host, while every genai
+// route answered 403 "Authorization failed" to a fake key. B is not
+// wired at all. mode/seed are not sent (live FLUX schemas rejected seed
+// as an extra input, 7 Dec 2026). Full HTTP body is logged on failure.
+const IMAGE_TIMEOUT_MS: Record<string, number> = {
+  [FLUX_SCHNELL]: 25000,
+  [FLUX2_KLEIN]: 25000,
+  [FLUX_KLEIN]: 35000,
+  [FLUX_DEV]: 35000,
+};
+
+async function generateImageNvidia(apiKey: string, prompt: string, onlyModel?: string, opts?: { deadlineAt?: number; log?: ExecLog }): Promise<{ bytes: Uint8Array; contentType: string; model: string }> {
   const errors: string[] = [];
-  for (const model of IMAGE_MODELS) {
+  const deadlineAt = Math.min(opts?.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + BUDGET_MS.image);
+  // Model picker direct mode passes onlyModel: ONLY that picture model
+  // is tried, never the fallback chain.
+  for (const model of onlyModel ? [onlyModel] : IMAGE_MODELS) {
     // Per-model parameters: each model validates its own fields, so a
     // body that is valid for one model 422s on another. Width/height
     // are sent explicitly (only 1024 is supported for every model in
@@ -479,21 +588,30 @@ async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ by
     // any of these models' API schemas, and sending it 422s. seed is
     // NEVER sent either — NVIDIA's FLUX schemas reject it with
     // "seed: Extra inputs are not permitted" (fixed 7 Dec 2026).
+    if (remainingMs(deadlineAt) <= 1000) {
+      errors.push(`${model}: image time budget used up before this model was tried`);
+      break;
+    }
     const params = IMAGE_PARAMS[model] ?? { cfg_scale: 0, steps: 4, width: 1024, height: 1024 };
     const body: Record<string, unknown> = { prompt, cfg_scale: params.cfg_scale, steps: params.steps, width: params.width, height: params.height };
+    const imgStarted = Date.now();
     let res: Response;
     try {
       res = await fetchWithTimeout(`https://ai.api.nvidia.com/v1/genai/${model}`, {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify(body),
-      }, 90000);
+      }, IMAGE_TIMEOUT_MS[model] ?? 30000, deadlineAt);
     } catch (e) {
-      errors.push(`${model}: ${e instanceof Error ? e.message : String(e)}`);
+      const msg = e instanceof Error ? e.message : String(e);
+      opts?.log?.add({ stage: "image", seat: "image_creation", model, ms: Date.now() - imgStarted, ok: false, detail: msg.slice(0, 200) });
+      errors.push(`${model}: ${msg}`);
       continue;
     }
     if (!res.ok) {
       const bodyText = await res.text().catch(() => "");
+      console.log(JSON.stringify({ ekamImage: true, model, status: res.status, body: bodyText.slice(0, 1000) }));
+      opts?.log?.add({ stage: "image", seat: "image_creation", model, ms: Date.now() - imgStarted, ok: false, detail: `HTTP ${res.status}` });
       errors.push(shortNvidiaImageError(model, res.status, bodyText));
       continue;
     }
@@ -505,6 +623,7 @@ async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ by
       };
       const b64 = typeof json.image === "string" && json.image ? json.image : json.artifacts?.[0]?.base64 ?? json.images?.[0]?.image;
       if (typeof b64 === "string" && b64) {
+        opts?.log?.add({ stage: "image", seat: "image_creation", model, ms: Date.now() - imgStarted, ok: true });
         return { bytes: base64ToBytes(b64), contentType: "image/jpeg", model };
       }
       const url = json.images?.[0]?.url;
@@ -523,25 +642,34 @@ async function generateImageNvidia(apiKey: string, prompt: string): Promise<{ by
   throw new Error(errors.join(" · ").slice(0, 400));
 }
 
-// Is this message asking EKAM to CREATE a picture? Widened so typos
-// ("genereate") and noun-less asks ("make a cat", "draw me a sunset")
-// reach the image seat, while asking ABOUT a picture ("what is in this
-// image?") and text jobs ("make a list", "draw a conclusion") still go
-// to text.
-function isImageRequest(text: string): boolean {
+// ROUTING PRIORITY (ChatGPT's fix, 2026-12-09, mirrored from the
+// artifact) — decided before anything else, in this exact order:
+//   1. Explicit code/programming request -> CODE. Never image.
+//   2. Explicit image-generation request -> IMAGE.
+//   3. Everything else -> the brain classifies it.
+// "Make a calculator in HTML" is CODE; "Draw a futuristic calculator"
+// is IMAGE; plain "make a calculator" builds a working calculator.
+const CODE_INTENT_RE = /\b(html|css|javascript|typescript|python|java|c\+\+|c#|php|ruby|kotlin|swift|sql|code|coding|program|programming|website|web\s*app|webpage|function|script)\b/i;
+const EXPLICIT_IMAGE_RE = /\b(gen+e?rat\w*|creat\w*|mak\w*|draw\w*|paint\w*|illustrat\w*|design\w*|render\w*|produc\w*)\b[^.?!]{0,40}\b(images?|pics?|pictures?|photos?|photographs?|paintings?|illustrations?|drawings?|posters?|wallpapers?|artworks?|sketches|logos?|banners?)\b|\b(images?|pics?|pictures?|photos?|posters?|logos?)\b[^.?!]{0,30}\b(gen+e?rat\w*|creat\w*|mak\w*|draw\w*)\b/;
+const TEXT_SUBJECT_RE = /\b(list|essay|poem|poetry|story|stories|letter|email|mail|report|summary|summaries|plan|plans|table|song|lyrics|notes?|resume|cv|paragraph|article|blog|caption|quote|joke|names?|slogan|tagline|timetable|schedule|routine|chart|graph|diagram|presentation|slides?|document|pdf|file|spreadsheet|worksheet|questions?|answers?|solution|conclusion|decision|choice|booking|reservation|videos?|movies?|animations?)\b/;
+const FUNCTIONAL_SUBJECT_RE = /\b(calculator|timer|stopwatch|clock|converter|to-?do(\s*list)?|quiz|calendar|chatbot|game|notes?\s*app|expense\s*tracker|habit\s*tracker)\b/;
+
+type RouteIntent = "code" | "image" | "other";
+
+function routeIntent(text: string): RouteIntent {
   const t = text.trim().toLowerCase();
-  if (!t) return false;
-  // Asking ABOUT an existing picture is never generation.
-  if (/\b(what|who|where|when|why|how|is there|are there)\b[^.?!]*\b(image|picture|photo|photograph|painting)\b/.test(t)) return false;
-  // "make/draw a list/website/conclusion/plan" is text work, not a picture.
-  if (/\b(make|draw|create|generate|design|build)\b[^.?!]*\b(list|website|webpage|app|conclusion|plan|summary|table|chart|graph|diagram|code|program)\b/.test(t)) return false;
-  const hasImageNoun = /\b(image|picture|photo|photograph|painting|illustration|drawing|poster|wallpaper|artwork|sketch|logo|portrait|landscape|cat|dog|sunset|mountain|flower|bird|car|house|beach|forest|city)\b/.test(t);
-  const hasMakeVerb = /\b(generate|genereate|generat|create|creat|make|draw|paint|design|show|imagine|produce|render|want|need|give)\b/.test(t);
-  if (hasImageNoun && hasMakeVerb) return true;
-  if (/^(an?|the)\s+(image|picture|photo|painting|illustration|drawing|poster|wallpaper|sketch)\b/.test(t)) return true;
-  // Noun-less asks ("make a cat", "draw me a sunset") still reach the image seat.
-  if (/^(make|draw|paint|create|generate|genereate|design)\b/.test(t) && !/\b(list|website|webpage|app|conclusion|plan|summary|table|code|program|account|profile)\b/.test(t)) return true;
-  return false;
+  if (!t) return "other";
+  if (CODE_INTENT_RE.test(t)) return "code";
+  if (EXPLICIT_IMAGE_RE.test(t)) return "image";
+  if (/^(an?|the)\s+(image|pic|picture|photo|painting|illustration|drawing|poster|wallpaper|sketch)\b/.test(t)) return "image";
+  if (!TEXT_SUBJECT_RE.test(t) && (/^(please\s+)?(can you\s+|could you\s+)?(draw|paint|sketch|illustrate)\b/.test(t) || /\b(draw|paint|sketch|illustrate)\s+me\b/.test(t))) return "image";
+  if (/\b(make|build|create|develop)\b/.test(t) && FUNCTIONAL_SUBJECT_RE.test(t)) return "code";
+  if (!TEXT_SUBJECT_RE.test(t) && /\b(generate|genereate|generete|create|creat|make|produce|render|design)\w*\b/.test(t) && /\b(a|an|one|me)\b/.test(t)) return "image";
+  return "other";
+}
+
+function isImageRequest(text: string): boolean {
+  return routeIntent(text) === "image";
 }
 
 // Does this message ALSO ask for text work alongside the picture? A
@@ -628,6 +756,7 @@ const VISION_PROMPT = (userMessage: string) =>
 
 async function describeImage(apiKey: string, mimeType: string, dataBase64: string, userMessage: string): Promise<string | null> {
   const prompt = VISION_PROMPT(userMessage);
+  const deadlineAt = Date.now() + BUDGET_MS.specialist;
   for (const model of VISION_MODELS) {
     try {
       const res = await fetchWithTimeout(NVIDIA_CHAT_URL, {
@@ -642,7 +771,7 @@ async function describeImage(apiKey: string, mimeType: string, dataBase64: strin
           temperature: 0.4,
           max_tokens: 800,
         }),
-      }, 60000);
+      }, BUDGET_MS.specialist, deadlineAt);
       if (!res.ok) continue;
       const json = (await res.json()) as OaiChatResponse;
       const text = extractOaiText(json);
@@ -666,7 +795,7 @@ async function callWithLearning(
   cap: Capability,
   system: string,
   user: string,
-  opts: { maxTokens: number; temperature: number; timeoutMs: number },
+  opts: { maxTokens: number; temperature: number; timeoutMs: number; deadlineAt?: number; log?: ExecLog; stage?: string; race?: number },
 ): Promise<CallOutcome> {
   const db = ctx.db<typeof schema>();
   if (cap.models.length === 0) throw new Error("No NVIDIA model can serve this part");
@@ -692,14 +821,56 @@ async function callWithLearning(
     return a.idx - b.idx;
   });
 
+  // One stage deadline shared by every fallback attempt.
+  const stageDeadline = Math.min(opts.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + opts.timeoutMs);
   const errors: string[] = [];
-  for (const attempt of scored) {
+  let startIndex = 0;
+  // Racing (single-part runs): first two models concurrently inside the
+  // same budget, first real answer wins, loser aborted.
+  if ((opts.race ?? 1) > 1 && scored.length > 1 && remainingMs(stageDeadline) > 1000) {
+    const racers = scored.slice(0, Math.min(opts.race!, scored.length));
+    startIndex = racers.length;
+    const ctrl = new AbortController();
+    try {
+      const winner = await Promise.any(
+        racers.map(async (attempt) => {
+          const started = Date.now();
+          try {
+            const text = await callNvidiaChat(conn.apiKey, attempt.model, system, user, { ...opts, deadlineAt: stageDeadline, signal: ctrl.signal });
+            opts.log?.add({ stage: opts.stage ?? cap.key, seat: cap.key, model: attempt.model, ms: Date.now() - started, ok: true, detail: "race winner" });
+            return { text, model: attempt.model, latencyMs: Date.now() - started };
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            opts.log?.add({ stage: opts.stage ?? cap.key, seat: cap.key, model: attempt.model, ms: Date.now() - started, ok: false, detail: msg.slice(0, 200) });
+            errors.push(`${routeLabelFor(attempt.model)}: ${msg}`);
+            throw e;
+          }
+        }),
+      );
+      ctrl.abort();
+      return winner;
+    } catch {
+      ctrl.abort();
+    }
+  }
+  for (let i = startIndex; i < scored.length; i++) {
+    const attempt = scored[i]!;
+    const remaining = remainingMs(stageDeadline);
+    if (remaining <= 250) {
+      errors.push(`${routeLabelFor(attempt.model)}: stage time budget used up`);
+      break;
+    }
+    const attemptsLeft = scored.length - i;
+    const sliceMs = attemptsLeft <= 1 ? remaining : Math.min(remaining, Math.max(5000, Math.floor(remaining * 0.65)));
     const started = Date.now();
     try {
-      const text = await callNvidiaChat(conn.apiKey, attempt.model, system, user, opts);
+      const text = await callNvidiaChat(conn.apiKey, attempt.model, system, user, { ...opts, timeoutMs: sliceMs, deadlineAt: stageDeadline });
+      opts.log?.add({ stage: opts.stage ?? cap.key, seat: cap.key, model: attempt.model, ms: Date.now() - started, ok: true });
       return { text, model: attempt.model, latencyMs: Date.now() - started };
     } catch (e) {
-      errors.push(`${routeLabelFor(attempt.model)}: ${e instanceof Error ? e.message : String(e)}`);
+      const msg = e instanceof Error ? e.message : String(e);
+      opts.log?.add({ stage: opts.stage ?? cap.key, seat: cap.key, model: attempt.model, ms: Date.now() - started, ok: false, detail: msg.slice(0, 200) });
+      errors.push(`${routeLabelFor(attempt.model)}: ${msg}`);
     }
   }
   throw new Error(errors.join(" · ").slice(0, 400));
@@ -755,7 +926,7 @@ Rules:
 - Stop parts from colliding: if one part writes the words and another builds the thing, say so in each instruction (e.g. "Do not write any code", "Leave a placeholder for the headline").
 - Calculations — maths sums, physics problems, anything with numbers and a formula — go to "reasoning". "code" is only for writing actual code like HTML, CSS, Python, or a program.
 - Every part must stand alone: never write "based on the other part", "from the previous part", or "as reported above" in an instruction.
-- Do not split what does not need splitting. A task that is one kind of work — a translation, a single summary, one question — is exactly ONE part.
+- Do not split what does not need splitting. Simple tasks are exactly ONE part: a single-sentence translation, a short poem, one Python function, a greeting, a simple fact. Give each specialist ONE focused instruction for its part only.
 - No text outside the JSON object.`;
 }
 
@@ -799,8 +970,26 @@ function parsePlanText(text: string, allowedKeys: string[], cap: number): Plan |
 // fits; anything project-sized divides properly.
 function fastPathPlan(task: string, allowedKeys: string[]): Plan | null {
   const t = task.trim();
-  if (t.length > 220) return null;
   const lower = t.toLowerCase();
+  // Routing priority 1: explicit code -> code seat SINGLE, never image,
+  // never divided. Web-shaped asks get complete single-file HTML.
+  if (routeIntent(t) === "code" && allowedKeys.includes("code")) {
+    const webShaped = /\b(html|css|javascript|website|web\s*app|webpage|calculator|timer|stopwatch|clock|converter|to-?do|quiz|calendar|chatbot|game)\b/i.test(t);
+    return {
+      goal: t.slice(0, 300),
+      parts: [{
+        capability: "code",
+        title: "Write the code",
+        instruction: webShaped
+          ? `${t}\n\nReturn ONE complete, working single-file HTML document (inline CSS and JavaScript, no external files) in a fenced html code block, so it can be previewed and used immediately. Make it fully functional, not a picture or a mock-up. Keep the code compact and put no explanation outside the code block.`
+          : `${t}\n\nReturn complete, working code with a brief explanation.`,
+      }],
+    };
+  }
+  if (t.length > 220) return null;
+  if (/\b(poem|haiku|shayari)\b/.test(lower) && allowedKeys.includes("writing")) {
+    return { goal: t, parts: [{ capability: "writing", title: "Write it", instruction: t }] };
+  }
   const patterns: Array<{ re: RegExp; capability: string; title: string }> = [
     { re: /^(translate|translation of)\b/, capability: "translation", title: "Translate" },
     { re: /\btranslate\b.*\b(to|into)\b/, capability: "translation", title: "Translate" },
@@ -824,40 +1013,65 @@ function fastPathPlan(task: string, allowedKeys: string[]): Plan | null {
 
 const DIVIDER_CAP: Capability = CAP_BY_KEY.get("planning") ?? CAPABILITIES[0]!;
 
-async function divideTask(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, settings: AdjustSettings): Promise<{ plan: Plan; note: string }> {
+async function divideTask(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, settings: AdjustSettings, opts?: { deadlineAt?: number; log?: ExecLog; routeText?: string }): Promise<{ plan: Plan; note: string }> {
   const allowedKeys = settings.seats;
   const cap = partCapFor(settings);
   const budgets = budgetsFor(settings);
   const system = dividerSystem(allowedKeys, cap);
+  const routeText = opts?.routeText ?? task;
 
-  const fast = fastPathPlan(task, allowedKeys);
-  if (fast) return { plan: fast, note: "Simple message — answered directly by the best seat, no division needed." };
+  const fast = fastPathPlan(routeText, allowedKeys);
+  if (fast) {
+    if (routeText !== task && fast.parts[0]) fast.parts[0].instruction = `${task}\n\n${fast.parts[0].instruction}`;
+    return { plan: fast, note: routeIntent(routeText) === "code" ? "Explicit code request routed to the code seat (never image) — answered directly, no division." : "Simple message — answered directly by the best seat, no division needed." };
+  }
 
-  const first = await callWithLearning(ctx, userId, conn, DIVIDER_CAP, system, `Task to divide:\n\n${task}`, {
-    maxTokens: budgets.dividerTokens,
-    temperature: 0.3,
-    timeoutMs: 30000,
-  });
+  // Qwen division: hard 10s budget shared by first call, fallbacks and
+  // repair. On timeout the task goes SINGLE to one specialist instead
+  // of hanging (the tea-stall fix).
+  const divisionDeadline = Math.min(opts?.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + BUDGET_MS.division);
+  const fallbackSingle = (why: string): { plan: Plan; note: string } => {
+    const fallbackKey = allowedKeys.includes("general") ? "general" : allowedKeys[0]!;
+    return {
+      plan: { goal: task.slice(0, 300), parts: [{ capability: fallbackKey, title: "Complete the task", instruction: task }] },
+      note: `SINGLE (safe fallback) — ${why}, so the whole task went to one specialist that is switched on.`,
+    };
+  };
+  let first: CallOutcome;
+  try {
+    first = await callWithLearning(ctx, userId, conn, DIVIDER_CAP, system, `Task to divide:\n\n${task}`, {
+      maxTokens: budgets.dividerTokens,
+      temperature: 0.3,
+      timeoutMs: BUDGET_MS.division,
+      deadlineAt: divisionDeadline,
+      log: opts?.log,
+      stage: "division",
+    });
+  } catch {
+    return fallbackSingle(`the Divider did not decide within its ${BUDGET_MS.division / 1000}s division budget`);
+  }
   const plan = parsePlanText(first.text, allowedKeys, cap);
   if (plan) return { plan, note: `Divided by the Divider AI via ${routeLabelFor(first.model)} in ${(first.latencyMs / 1000).toFixed(1)}s.` };
 
-  const repair = await callWithLearning(
-    ctx,
-    userId,
-    conn,
-    DIVIDER_CAP,
-    system,
-    `Task to divide:\n\n${task}\n\nYour previous answer was not valid — it may have used a capability that is switched off, or more parts than allowed. Answer again with ONLY the JSON object in the exact contract: {"goal": "...", "parts": [{"capability": "<one of: ${allowedKeys.join(", ")}>", "title": "...", "instruction": "..."}]} with 1-${cap} parts.`,
-    { maxTokens: budgets.dividerTokens, temperature: 0.2, timeoutMs: 30000 },
-  );
+  if (remainingMs(divisionDeadline) <= 1500) return fallbackSingle("the divider's plan failed validation and the division budget was used up");
+  let repair: CallOutcome;
+  try {
+    repair = await callWithLearning(
+      ctx,
+      userId,
+      conn,
+      DIVIDER_CAP,
+      system,
+      `Task to divide:\n\n${task}\n\nYour previous answer was not valid — it may have used a capability that is switched off, or more parts than allowed. Answer again with ONLY the JSON object in the exact contract: {"goal": "...", "parts": [{"capability": "<one of: ${allowedKeys.join(", ")}>", "title": "...", "instruction": "..."}]} with 1-${cap} parts.`,
+      { maxTokens: budgets.dividerTokens, temperature: 0.2, timeoutMs: BUDGET_MS.division, deadlineAt: divisionDeadline, log: opts?.log, stage: "division-repair" },
+    );
+  } catch {
+    return fallbackSingle(`the divider's plan repair did not finish within its ${BUDGET_MS.division / 1000}s division budget`);
+  }
   const repaired = parsePlanText(repair.text, allowedKeys, cap);
   if (repaired) return { plan: repaired, note: `Divided by the Divider AI via ${routeLabelFor(repair.model)} in ${(repair.latencyMs / 1000).toFixed(1)}s (plan repaired once by the validator).` };
 
-  const fallbackKey = allowedKeys.includes("general") ? "general" : allowedKeys[0]!;
-  return {
-    plan: { goal: task, parts: [{ capability: fallbackKey, title: "Complete the task", instruction: task }] },
-    note: "The divider's plan failed validation twice, so EKAM used the safe one-part fallback — the whole task went to one specialist that is switched on.",
-  };
+  return fallbackSingle("the divider's plan failed validation twice");
 }
 
 // ---------------------------------------------------------------------------
@@ -953,11 +1167,14 @@ async function decideOneBrainMode(
   conn: NvidiaConn,
   task: string,
   settings: AdjustSettings,
+  exec?: { deadlineAt?: number; log?: ExecLog },
 ): Promise<{ decision: OneBrainDecision; note: string }> {
   const allowedKeys = settings.seats;
   const system = oneBrainSystem(allowedKeys);
   const user = `Task to decide:\n\n${task}`;
-  const opts = { maxTokens: 300, temperature: 0.2, timeoutMs: 30000 };
+  // Brain classification: hard 8s budget shared by decision + repair.
+  const classDeadline = Math.min(exec?.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + BUDGET_MS.brainClassification);
+  const opts = { maxTokens: 300, temperature: 0.2, timeoutMs: BUDGET_MS.brainClassification, deadlineAt: classDeadline, log: exec?.log, stage: "brain-classification" };
 
   const first = await callWithLearning(ctx, userId, conn, ONE_BRAIN_CAP, system, user, opts).catch(() => null);
   if (first) {
@@ -970,7 +1187,7 @@ async function decideOneBrainMode(
     }
   }
 
-  const repair = await callWithLearning(
+  const repair = remainingMs(classDeadline) <= 1500 ? null : await callWithLearning(
     ctx,
     userId,
     conn,
@@ -1030,10 +1247,12 @@ async function judgeMultiply(
   task: string,
   candidates: Array<{ model: string; output: string }>,
   settings: AdjustSettings,
+  exec?: { deadlineAt?: number; log?: ExecLog },
 ): Promise<{ bestIndex: number; note: string }> {
   const numbered = candidates.map((c, i) => `--- Answer ${i + 1} ---\n${c.output}`).join("\n\n");
   const user = `Question:\n${task}\n\nCandidate answers:\n\n${numbered}\n\nPick the single best answer.`;
-  const opts = { maxTokens: 300, temperature: 0.2, timeoutMs: 30000 };
+  const judgeDeadline = Math.min(exec?.deadlineAt ?? Number.POSITIVE_INFINITY, Date.now() + BUDGET_MS.synthesis);
+  const opts = { maxTokens: 300, temperature: 0.2, timeoutMs: BUDGET_MS.synthesis, deadlineAt: judgeDeadline, log: exec?.log, stage: "judge" };
 
   const first = await callWithLearning(ctx, userId, conn, ONE_BRAIN_CAP, JUDGE_SYSTEM, user, opts).catch(() => null);
   if (first) {
@@ -1046,7 +1265,7 @@ async function judgeMultiply(
     }
   }
 
-  const repair = await callWithLearning(
+  const repair = remainingMs(judgeDeadline) <= 1500 ? null : await callWithLearning(
     ctx,
     userId,
     conn,
@@ -1087,34 +1306,36 @@ async function multiplyPart(
   instruction: string,
   attachmentContext: string,
   settings: AdjustSettings,
+  exec?: { deadlineAt?: number; log?: ExecLog },
 ): Promise<{ text: string; model: string; latencyMs: number; note: string; tried: number; succeeded: number }> {
   const budgets = budgetsFor(settings);
   const models = cap.models.slice(0, MULTIPLY_COUNT);
   const userMsg = `${instruction.trim() === goal.trim() ? goal : `Goal: ${goal}\n\nYour part: ${instruction}`}${attachmentContext ? `\n\nMaterial the user attached to this message (read by the system from their files — use what applies to your part):\n${attachmentContext.slice(0, 6000)}` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}`;
 
-  const candidates = await Promise.all(
+  // Concurrent attempts, each inside the 35s specialist budget,
+  // collected with allSettled — one failure never kills the others.
+  const settled = await Promise.allSettled(
     models.map(async (model) => {
       const started = Date.now();
       try {
         const text = await callNvidiaChat(conn.apiKey, model, cap.system, userMsg, {
           maxTokens: budgets.partTokens,
           temperature: budgets.temperature,
-          // Fail fast (30s, was 45s): a slow route should drop out
-          // quickly so the judge still has a fast answer to pick, and
-          // the run falls back instead of hanging — the M1 run on
-          // 5 Dec 2026 took 154s on two 45s timeouts plus sequential
-          // retries. The fast flash model answers well inside 30s.
-          timeoutMs: 30000,
+          timeoutMs: BUDGET_MS.specialist,
+          deadlineAt: exec?.deadlineAt,
         });
         const latencyMs = Date.now() - started;
+        exec?.log?.add({ stage: "multiply", seat: cap.key, model, ms: latencyMs, ok: true });
         await recordLearning(ctx, userId, cap.key, model, true, latencyMs);
         return { model, output: text, latencyMs };
-      } catch {
+      } catch (e) {
+        exec?.log?.add({ stage: "multiply", seat: cap.key, model, ms: Date.now() - started, ok: false, detail: (e instanceof Error ? e.message : String(e)).slice(0, 200) });
         await recordLearning(ctx, userId, cap.key, model, false, 0);
         return null;
       }
     }),
   );
+  const candidates = settled.map((r) => (r.status === "fulfilled" ? r.value : null));
   const done = candidates.filter((c): c is { model: string; output: string; latencyMs: number } => c !== null);
   if (done.length === 0) {
     throw new Error("Every model failed to answer the multiplied part.");
@@ -1129,7 +1350,7 @@ async function multiplyPart(
       succeeded: 1,
     };
   }
-  const judged = await judgeMultiply(ctx, userId, conn, instruction, done.map((d) => ({ model: d.model, output: d.output })), settings);
+  const judged = await judgeMultiply(ctx, userId, conn, instruction, done.map((d) => ({ model: d.model, output: d.output })), settings, exec);
   const winner = done[judged.bestIndex]!;
   return {
     text: winner.output,
@@ -1143,19 +1364,35 @@ async function multiplyPart(
 
 const COMBINE_SYSTEM = `You are the Divider of EKAM, finishing a job you divided. Specialists have each completed one part of the task. Weave their parts into ONE final result for the user: complete, well-structured, no part boundaries showing, no mention of parts, specialists, routes or process. If a part failed, work gracefully with what exists and do not invent what is missing. Never include any model's internal reasoning, thinking, draft notes, or meta-commentary in the final result — only the finished work the user asked for.`;
 
-async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, plan: Plan, parts: Array<{ capabilityLabel: string; title: string; output: string | null }>, settings: AdjustSettings): Promise<{ text: string; note: string }> {
+async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: string, plan: Plan, parts: Array<{ capabilityLabel: string; title: string; output: string | null }>, settings: AdjustSettings, exec?: { deadlineAt?: number; log?: ExecLog }): Promise<{ text: string; note: string }> {
   const done = parts.filter((p) => p.output);
-  if (done.length === 1 && parts.length === 1) {
-    return { text: done[0]!.output!, note: "Single part — the specialist's answer is the reply, no combine needed." };
+  const failed = parts.filter((p) => !p.output);
+  if (done.length === 1) {
+    return {
+      text: done[0]!.output!,
+      note: parts.length === 1
+        ? "Single part — the specialist's answer is the reply, no combine needed."
+        : "Partial result — only one part finished, so it is the reply as it stands; the missing parts were not invented.",
+    };
   }
   const budgets = budgetsFor(settings);
-  const user = `Original task:\n${task}\n\nGoal: ${plan.goal}\n\nParts brought back:\n\n${done.map((p, i) => `--- Part ${i + 1} (${p.capabilityLabel}: ${p.title}) ---\n${p.output}`).join("\n\n")}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}\n\nWrite the one final result.`;
-  const res = await callWithLearning(ctx, userId, conn, DIVIDER_CAP, COMBINE_SYSTEM, user, {
-    maxTokens: budgets.combineTokens,
-    temperature: 0.5,
-    timeoutMs: 60000,
-  });
-  return { text: res.text, note: `Combined by the Divider AI via ${routeLabelFor(res.model)} in ${(res.latencyMs / 1000).toFixed(1)}s.` };
+  const user = `Original task:\n${task}\n\nGoal: ${plan.goal}\n\nParts brought back:\n\n${done.map((p, i) => `--- Part ${i + 1} (${p.capabilityLabel}: ${p.title}) ---\n${p.output}`).join("\n\n")}${failed.length ? `\n\nParts that FAILED and are missing: ${failed.map((p) => p.title).join(", ")}. Do not invent them or pretend they exist.` : ""}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}\n\nWrite the one final result.`;
+  try {
+    const res = await callWithLearning(ctx, userId, conn, DIVIDER_CAP, COMBINE_SYSTEM, user, {
+      maxTokens: budgets.combineTokens,
+      temperature: 0.5,
+      timeoutMs: BUDGET_MS.synthesis,
+      deadlineAt: exec?.deadlineAt,
+      log: exec?.log,
+      stage: "synthesis",
+    });
+    return { text: res.text, note: `Combined by the Divider AI via ${routeLabelFor(res.model)} in ${(res.latencyMs / 1000).toFixed(1)}s (synthesis budget ${BUDGET_MS.synthesis / 1000}s).` };
+  } catch {
+    return {
+      text: done.map((p) => `## ${p.title}\n\n${p.output}`).join("\n\n"),
+      note: `Synthesis did not finish within its ${BUDGET_MS.synthesis / 1000}s budget, so the finished parts are shown as they stand.`,
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1164,7 +1401,13 @@ async function combineParts(ctx: Ctx, userId: number, conn: NvidiaConn, task: st
 
 const teamSeat = z.object({
   key: z.string(),
+  seat: z.string(),
   label: z.string(),
+  work: z.string(),
+  // Model behind the seat + fallbacks — shown on the intro page and
+  // the team/developer section (founder's direction, 2026-12-09).
+  model: z.string(),
+  models: z.array(z.string()),
   servedBy: z.enum(["connection", "platform", "image"]),
   state: z.enum(["connected", "platform_soon", "not_connected"]),
 });
@@ -1185,6 +1428,11 @@ const meResponse = z.object({
   user: z.object({ name: z.string(), email: z.string() }).nullable(),
   connected: z.boolean(),
   connectedCount: z.number(),
+  brainModel: z.string(),
+  brainModels: z.array(z.string()),
+  pickerModels: z.array(
+    z.object({ id: z.string(), label: z.string(), hint: z.string(), kind: z.enum(["text", "image"]), vision: z.boolean() }),
+  ),
   tasks: z.array(taskSectionShape),
   team: z.array(teamSeat),
 });
@@ -1195,6 +1443,7 @@ const runSettingsShape = z.object({
   howMany: z.number(),
   thinking: z.string(),
   length: z.string(),
+  selectedModel: z.string().nullable(),
 });
 
 const runShape = z.object({
@@ -1239,6 +1488,23 @@ function taskSections(conn: NvidiaConn | null): z.infer<typeof taskSectionShape>
   }));
 }
 
+// Seat names + the work each seat does, for the capability columns on
+// the intro page and the team page (the client renders seat/work/model).
+const SEAT_INFO: Record<string, { seat: string; work: string }> = {
+  code: { seat: "Code seat", work: "Writes, fixes and explains code — complete, working code, not fragments." },
+  reasoning: { seat: "Reasoning & maths seat", work: "Step-by-step thinking for maths, logic and hard problems, with a checked final answer." },
+  planning: { seat: "Planning seat", work: "Turns a goal into a clear, ordered plan you can actually follow." },
+  data: { seat: "Data & formulas seat", work: "Tables, formulas and structured data, returned clean and in the shape asked for." },
+  writing: { seat: "Writing seat", work: "Emails, essays and polished writing in the tone you ask for." },
+  research: { seat: "Research seat", work: "Reads big material and brings back a clear, organised summary." },
+  documents: { seat: "Documents seat", work: "Pulls the meaning out of long documents, tables and files you attach." },
+  translation: { seat: "Translation seat", work: "Faithful, natural translation across many languages, Indian languages included." },
+  general: { seat: "Everyday seat", work: "Quick, direct answers to everyday questions." },
+  vision: { seat: "Vision seat", work: "Looks at the photos and screenshots you attach and works with what it sees." },
+  image_creation: { seat: "Image seat", work: "Creates the picture you ask for in the chat." },
+  voice: { seat: "Voice seat", work: "Voice and audio work — coming with the platform launch." },
+};
+
 async function buildMe(ctx: Ctx, user: { id: number; name: string; email: string } | null): Promise<MeOut> {
   const conn = user ? await nvidiaConnFor(ctx, user.id) : null;
   return {
@@ -1246,10 +1512,17 @@ async function buildMe(ctx: Ctx, user: { id: number; name: string; email: string
     user: user ? { name: user.name, email: user.email } : null,
     connected: conn != null,
     connectedCount: conn != null ? 1 : 0,
+    brainModel: ONE_BRAIN_CAP.models[0] ?? "",
+    brainModels: [...ONE_BRAIN_CAP.models],
+    pickerModels: PICKER_MODELS.map((m) => ({ ...m })),
     tasks: taskSections(conn),
     team: CAPABILITIES.map((c) => ({
       key: c.key,
+      seat: SEAT_INFO[c.key]?.seat ?? c.label,
       label: c.label,
+      work: SEAT_INFO[c.key]?.work ?? "",
+      model: c.models[0] ?? "",
+      models: [...c.models],
       servedBy: c.servedBy,
       state: c.servedBy === "platform" ? ("platform_soon" as const) : seatServable(c, conn != null) ? ("connected" as const) : ("not_connected" as const),
     })),
@@ -1261,6 +1534,8 @@ const adjustResponse = z.object({
     z.object({
       key: z.string(),
       label: z.string(),
+      model: z.string(),
+      models: z.array(z.string()),
       servedBy: z.enum(["connection", "platform", "image"]),
       state: z.enum(["connected", "platform_soon", "not_connected"]),
       on: z.boolean(),
@@ -1283,6 +1558,8 @@ async function buildAdjust(ctx: Ctx, user: { id: number }): Promise<AdjustOut> {
       return {
         key: c.key,
         label: c.label,
+        model: c.models[0] ?? "",
+        models: [...c.models],
         servedBy: c.servedBy,
         state: c.servedBy === "platform" ? ("platform_soon" as const) : servable ? ("connected" as const) : ("not_connected" as const),
         // A seat cannot be on while the NVIDIA key is not connected. The
@@ -1311,7 +1588,7 @@ async function loadRun(ctx: Ctx, runId: number, userId: number): Promise<z.infer
   let runSettings: z.infer<typeof runSettingsShape> | null = null;
   if (run.settingsJson) {
     try {
-      const parsed = JSON.parse(run.settingsJson) as { seats?: unknown; howMany?: unknown; thinking?: unknown; length?: unknown };
+      const parsed = JSON.parse(run.settingsJson) as { seats?: unknown; howMany?: unknown; thinking?: unknown; length?: unknown; selectedModel?: unknown };
       const seatKeys = Array.isArray(parsed.seats) ? parsed.seats.filter((k): k is string => typeof k === "string") : [];
       runSettings = {
         seats: seatKeys,
@@ -1319,6 +1596,7 @@ async function loadRun(ctx: Ctx, runId: number, userId: number): Promise<z.infer
         howMany: typeof parsed.howMany === "number" ? parsed.howMany : 5,
         thinking: typeof parsed.thinking === "string" ? parsed.thinking : "standard",
         length: typeof parsed.length === "string" ? parsed.length : "balanced",
+        selectedModel: typeof parsed.selectedModel === "string" ? parsed.selectedModel : null,
       };
     } catch { runSettings = null; }
   }
@@ -1362,119 +1640,26 @@ export const Actions = {
     },
   }),
 
-  signUp: defineAction({
-    request: z.object({ name: z.string().trim().min(1).max(80), email: z.string().trim().email().max(160) }),
-    response: z.object({ ok: z.boolean(), token: z.string().nullable(), message: z.string() }),
-    async handler(ctx, args) {
+  // No sign-in and no per-model API-key paste boxes (founder's
+  // direction, 2026-12-09): visitors just open EKAM and use it. A
+  // silent per-browser guest session keeps chats per visitor.
+  guestSession: defineAction({
+    request: z.object({}),
+    response: z.object({ ok: z.boolean(), token: z.string().nullable() }),
+    async handler(ctx) {
       const db = ctx.db<typeof schema>();
-      const email = args.email.toLowerCase();
-      const existing = await db.select().from(schema.users).where(eq(schema.users.email, email)).limit(1);
-      let userId: number;
-      if (existing[0]) {
-        userId = existing[0].id;
-        if (existing[0].name !== args.name) {
-          await db.update(schema.users).set({ name: args.name }).where(eq(schema.users.id, userId));
-        }
-      } else {
-        const inserted = await db.insert(schema.users).values({ name: args.name, email }).returning({ id: schema.users.id });
-        userId = inserted[0]!.id;
-      }
+      const suffix = base64Url(crypto.getRandomValues(new Uint8Array(18))).toLowerCase();
+      const inserted = await db
+        .insert(schema.users)
+        .values({ name: "Guest", email: `guest-${suffix}@guest.ekam.invalid` })
+        .returning({ id: schema.users.id });
       const raw = base64Url(crypto.getRandomValues(new Uint8Array(32)));
       const tokenHash = await sha256Hex(raw);
-      await db.insert(schema.sessions).values({ userId, tokenHash });
+      await db.insert(schema.sessions).values({ userId: inserted[0]!.id, tokenHash });
       ctx.invalidateQueries();
-      return {
-        ok: true,
-        token: raw,
-        message: existing[0] ? "Welcome back — you're signed in to your EKAM account." : "Your EKAM account is created and you're signed in.",
-      };
+      return { ok: true, token: raw };
     },
   }),
-
-  signOut: defineAction({
-    request: z.object({ token: z.string().min(1).max(200) }),
-    response: z.object({ ok: z.literal(true) }),
-    async handler(ctx, args): Promise<{ ok: true }> {
-      const db = ctx.db<typeof schema>();
-      const hash = await sha256Hex(args.token);
-      await db.delete(schema.sessions).where(eq(schema.sessions.tokenHash, hash));
-      ctx.invalidateQueries();
-      return { ok: true };
-    },
-  }),
-
-  // --- Developer setup: the NVIDIA task board ----------------------------
-  // One key rules them all: the visitor's single NVIDIA key. Every task
-  // section shows the same paste blank; saving in ANY section makes ONE
-  // real test call to the NVIDIA API and stores the key once, against
-  // the user's account, ONLY if NVIDIA accepts it. A refusal stores
-  // nothing. Disconnect removes the one key.
-
-  getDeveloperSetup: defineAction({
-    request: z.object({ token: z.string().min(1).max(200) }),
-    response: z.object({ tasks: z.array(taskSectionShape), connected: z.boolean(), last4: z.string().nullable() }),
-    async handler(ctx, args) {
-      const user = await userForToken(ctx, args.token);
-      if (!user) return { tasks: taskSections(null), connected: false, last4: null };
-      const conn = await nvidiaConnFor(ctx, user.id);
-      return { tasks: taskSections(conn), connected: conn != null, last4: conn?.last4 ?? null };
-    },
-  }),
-
-  saveNvidiaKey: defineAction({
-    request: z.object({ token: z.string().min(1).max(200), apiKey: z.string().max(500) }),
-    response: z.object({ ok: z.boolean(), last4: z.string().nullable(), message: z.string() }),
-    async handler(ctx, args) {
-      const user = await userForToken(ctx, args.token);
-      if (!user) return { ok: false, last4: null, message: "Please sign in first, then paste your key." };
-      const apiKey = args.apiKey.trim();
-      if (!apiKey) {
-        return { ok: false, last4: null, message: "The blank is empty — paste your NVIDIA key in first, then tap Save." };
-      }
-      if (/\s/.test(apiKey) || apiKey.length < 10) {
-        return { ok: false, last4: null, message: "That doesn't look like an NVIDIA key — keys are one long unbroken string. Copy the whole key from build.nvidia.com and paste it again." };
-      }
-      let res: Response;
-      try {
-        res = await testNvidiaKey(apiKey);
-      } catch (e) {
-        return { ok: false, last4: null, message: `Could not reach NVIDIA to test your key: ${e instanceof Error ? e.message.slice(0, 160) : "network error"}. Nothing was saved — try again.` };
-      }
-      if (!res.ok) {
-        await res.text().catch(() => "");
-        return { ok: false, last4: null, message: "NVIDIA didn't accept this key — check you copied the whole key and try again." };
-      }
-      const db = ctx.db<typeof schema>();
-      const last4 = apiKey.slice(-4);
-      const existing = await db
-        .select()
-        .from(schema.connections)
-        .where(and(eq(schema.connections.userId, user.id), eq(schema.connections.provider, "nvidia")))
-        .limit(1);
-      if (existing[0]) {
-        await db.update(schema.connections).set({ apiKey, last4 }).where(eq(schema.connections.id, existing[0].id));
-      } else {
-        await db.insert(schema.connections).values({ userId: user.id, provider: "nvidia", apiKey, last4 });
-      }
-      ctx.invalidateQueries();
-      return { ok: true, last4, message: `Connected — your NVIDIA key passed a live test and is stored safely on the server (only ····${last4} is ever shown). One key unlocks every section on this board.` };
-    },
-  }),
-
-  disconnectNvidia: defineAction({
-    request: z.object({ token: z.string().min(1).max(200) }),
-    response: z.object({ ok: z.boolean(), message: z.string() }),
-    async handler(ctx, args) {
-      const user = await userForToken(ctx, args.token);
-      if (!user) return { ok: false, message: "Please sign in first." };
-      const db = ctx.db<typeof schema>();
-      await db.delete(schema.connections).where(and(eq(schema.connections.userId, user.id), eq(schema.connections.provider, "nvidia")));
-      ctx.invalidateQueries();
-      return { ok: true, message: "Disconnected — your NVIDIA key was removed from EKAM's server. (The key itself still exists on your NVIDIA account; you can revoke it there any time.)" };
-    },
-  }),
-
-  // --- Adjust ---------------------------------------------------------------
 
   getAdjust: defineAction({
     request: z.object({ token: z.string().min(1).max(200) }),
@@ -1486,6 +1671,8 @@ export const Actions = {
           seats: CAPABILITIES.map((c) => ({
             key: c.key,
             label: c.label,
+            model: c.models[0] ?? "",
+            models: [...c.models],
             servedBy: c.servedBy,
             state: c.servedBy === "platform" ? ("platform_soon" as const) : ("not_connected" as const),
             on: false,
@@ -1503,16 +1690,16 @@ export const Actions = {
     request: z.object({
       token: z.string().min(1).max(200),
       seats: z.array(z.string().max(40)).max(24),
-      howMany: z.number().int().min(1).max(24),
+      howMany: z.number().int().min(1).max(24).optional(),
       thinking: z.enum(["light", "standard", "deep"]),
       length: z.enum(["brief", "balanced", "detailed"]),
     }),
     response: z.object({ ok: z.boolean(), message: z.string(), adjust: adjustResponse.nullable() }),
     async handler(ctx, args) {
       const user = await userForToken(ctx, args.token);
-      if (!user) return { ok: false, message: "Please sign in first.", adjust: null };
+      if (!user) return { ok: false, message: "Your session isn't ready yet — reopen EKAM and try again.", adjust: null };
       const conn = await nvidiaConnFor(ctx, user.id);
-      const settings = normalizeAdjust({ seats: args.seats, howMany: args.howMany, thinking: args.thinking, length: args.length });
+      const settings = normalizeAdjust({ seats: args.seats, howMany: args.howMany ?? 5, thinking: args.thinking, length: args.length });
       // A seat cannot be switched on while the NVIDIA key is not
       // connected — enforce it here too, not just in the panel.
       settings.seats = settings.seats.filter((k) => {
@@ -1573,7 +1760,7 @@ export const Actions = {
     response: z.object({ ok: z.boolean(), message: z.string() }),
     async handler(ctx, args) {
       const user = await userForToken(ctx, args.token);
-      if (!user) return { ok: false, message: "Please sign in first." };
+      if (!user) return { ok: false, message: "Your session isn't ready yet — reopen EKAM and try again." };
       const db = ctx.db<typeof schema>();
       const rows = await db.select().from(schema.chats).where(and(eq(schema.chats.id, args.chatId), eq(schema.chats.userId, user.id))).limit(1);
       if (!rows[0]) return { ok: false, message: "That chat could not be found in your history." };
@@ -1644,6 +1831,7 @@ export const Actions = {
       token: z.string().min(1).max(200),
       chatId: z.number().int().positive().nullable(),
       content: z.string().trim().max(4000),
+      selectedModel: z.string().trim().max(120).optional(),
       attachments: z
         .array(z.object({ fileName: z.string().min(1).max(200), mimeType: z.string().max(120), dataBase64: z.string().max(6000000) }))
         .max(4)
@@ -1652,16 +1840,29 @@ export const Actions = {
     response: z.object({ ok: z.boolean(), chatId: z.number().nullable(), message: z.string() }),
     async handler(ctx, args) {
       const user = await userForToken(ctx, args.token);
-      if (!user) return { ok: false, chatId: null, message: "Please sign in first." };
+      if (!user) return { ok: false, chatId: null, message: "Your session isn't ready yet — reopen EKAM and try again." };
       const incomingAtts = args.attachments ?? [];
       if (!args.content && incomingAtts.length === 0) {
         return { ok: false, chatId: args.chatId, message: "Write a message or attach a file first." };
+      }
+      // Model picker: "brain" (or nothing) = EKAM normally. A listed
+      // model id = that model alone, brain bypassed. Anything else is
+      // refused — never silently rerouted to the brain, never called.
+      const direct: PickerModel | null =
+        args.selectedModel && args.selectedModel !== "brain" ? (PICKER_BY_ID.get(args.selectedModel) ?? null) : null;
+      if (args.selectedModel && args.selectedModel !== "brain" && !direct) {
+        return { ok: false, chatId: args.chatId, message: "That model isn't in EKAM's picker — choose Brain or one of the listed models." };
+      }
+      if (direct?.kind === "image" && !args.content) {
+        return { ok: false, chatId: args.chatId, message: `${direct.label} makes pictures — write what picture you want, then send.` };
       }
       const conn = await nvidiaConnFor(ctx, user.id);
       if (!conn) {
         return { ok: false, chatId: args.chatId, message: "EKAM's house key isn't connected yet — the founder needs to add it in the site's server settings first. No key is needed from you." };
       }
       const db = ctx.db<typeof schema>();
+      const execLog = createExecLog(direct ? `direct:${direct.id}` : routeIntent(args.content));
+      const overallDeadline = Date.now() + BUDGET_MS.overall;
       const titleSource = args.content || incomingAtts[0]?.fileName || "New chat";
 
       // The chat itself — created on the first message if needed.
@@ -1698,10 +1899,11 @@ export const Actions = {
       // — a failed picture must never swallow the text (see below).
       // If NVIDIA's image endpoint does not serve the model, the reply
       // says so in one honest line — no picture faked.
-      const mixedTask = incomingAtts.length === 0 && isImageRequest(args.content) && hasTextWork(args.content);
-      if (incomingAtts.length === 0 && isImageRequest(args.content) && !mixedTask) {
+      const mixedTask = !direct && incomingAtts.length === 0 && isImageRequest(args.content) && hasTextWork(args.content);
+      if (!direct && incomingAtts.length === 0 && isImageRequest(args.content) && !mixedTask) {
         try {
-          const { bytes, contentType } = await generateImageNvidia(conn.apiKey, args.content);
+          const { bytes, contentType } = await generateImageNvidia(conn.apiKey, args.content, undefined, { deadlineAt: overallDeadline, log: execLog });
+          execLog.flush("done");
           const ext = contentType.includes("png") ? "png" : "jpg";
           const replyIns = await db
             .insert(schema.chatMessages)
@@ -1742,6 +1944,7 @@ export const Actions = {
       // seen earns one honest sentence appended to the reply itself.
       let attachmentContext = "";
       const honestNotes: string[] = [];
+      const directImages: Array<{ mimeType: string; dataBase64: string }> = [];
       if (incomingAtts.length > 0) {
         const contextParts: string[] = [];
         for (const att of incomingAtts) {
@@ -1751,7 +1954,22 @@ export const Actions = {
           const blobKey = `chat-attachments/${chatId}/${userMessageId}-${Math.random().toString(36).slice(2, 8)}-${safeName}`;
           await ctx.blobs.put(blobKey, bytes, { contentType: att.mimeType || "application/octet-stream" });
           let extractedText: string | null = null;
-          if (kind === "image") {
+          if (kind === "image" && direct) {
+            // Direct mode: ONLY the picked model may work. A picked
+            // vision model receives the photo itself; any other picked
+            // model cannot see it, and no vision seat is called.
+            if (direct.kind === "text" && direct.vision && (att.mimeType === "image/jpeg" || att.mimeType === "image/png" || att.mimeType === "image/webp")) {
+              directImages.push({ mimeType: att.mimeType, dataBase64: att.dataBase64 });
+              contextParts.push(`[Attached photo "${att.fileName}" — it is shown to you directly with this message.]`);
+            } else {
+              contextParts.push(`[Attached photo "${att.fileName}" — saved with this message, but you cannot view it; be honest about that if asked about its contents.]`);
+              honestNotes.push(
+                direct.kind === "image"
+                  ? `The photo “${att.fileName}” is saved with your message, but ${direct.label} only makes new pictures — it can't use an attached photo.`
+                  : `I couldn't show the photo “${att.fileName}” to ${direct.label} — that model can't view photos, and no other model was called. It is saved with your message. Pick Brain, Nemotron 3.5 Super VL or GLM 5.3 Flash to ask about a photo.`,
+              );
+            }
+          } else if (kind === "image") {
             if (att.mimeType === "image/jpeg" || att.mimeType === "image/png" || att.mimeType === "image/webp") {
               const seen = await describeImage(conn.apiKey, att.mimeType, att.dataBase64, args.content);
               if (seen) {
@@ -1812,7 +2030,7 @@ export const Actions = {
         });
       }
       const budgets = budgetsFor(settings);
-      const settingsSnapshot = JSON.stringify({ seats: settings.seats, howMany: settings.howMany, thinking: settings.thinking, length: settings.length });
+      const settingsSnapshot = JSON.stringify({ seats: settings.seats, howMany: settings.howMany, thinking: settings.thinking, length: settings.length, selectedModel: direct ? direct.id : "brain" });
       const startedAll = Date.now();
 
       const insertedRun = await db
@@ -1822,19 +2040,144 @@ export const Actions = {
       const runId = insertedRun[0]!.id;
 
       const failReply = async (note: string, combinerNote: string): Promise<{ ok: boolean; chatId: number; message: string }> => {
-        await db.update(schema.runs).set({ status: "failed", combinerNote, totalLatencyMs: Date.now() - startedAll }).where(eq(schema.runs.id, runId));
+        execLog.flush("failed");
+        await db.update(schema.runs).set({ status: "failed", combinerNote: `${combinerNote} ${execLog.summary()}`, totalLatencyMs: Date.now() - startedAll }).where(eq(schema.runs.id, runId));
         await db.insert(schema.chatMessages).values({ chatId: chatId!, role: "assistant", content: note, runId });
         ctx.invalidateQueries();
         return { ok: true, chatId, message: "The reply could not be completed — the honest details are in “How this was made”." };
       };
+
+
+      // MODEL PICKER — direct mode. One model was picked, so only that
+      // model answers: the brain does not decide, divide, multiply,
+      // combine or judge, and if the picked model fails there is NO
+      // fallback to another model. Picking Brain skips this branch and
+      // EKAM works normally below.
+      if (direct) {
+        const directNote = `Model picker: ${direct.label} (${direct.id}) was selected, so only this model answered — the Brain was not used. No single/divide/multiply decision, no combining or judging, and no fallback to another model.`;
+        await db
+          .update(schema.runs)
+          .set({ goal: (args.content || direct.label).slice(0, 300), planJson: JSON.stringify({ mode: "direct", model: direct.id }), dividerNote: directNote })
+          .where(eq(schema.runs.id, runId));
+        const partIns = await db
+          .insert(schema.runParts)
+          .values({
+            runId,
+            orderIndex: 0,
+            capabilityKey: direct.kind === "image" ? "image_creation" : "direct",
+            capabilityLabel: direct.label,
+            title: "Direct answer — Brain bypassed",
+            instruction: args.content,
+            status: "pending",
+          })
+          .returning({ id: schema.runParts.id });
+        const partId = partIns[0]!.id;
+        const directStarted = Date.now();
+        try {
+          if (direct.kind === "image") {
+            const gen = await generateImageNvidia(conn.apiKey, args.content, direct.id, { deadlineAt: overallDeadline, log: execLog });
+            const latencyMs = Date.now() - directStarted;
+            await recordLearning(ctx, user.id, "image_creation", direct.id, true, latencyMs);
+            await db
+              .update(schema.runParts)
+              .set({ status: "done", output: `The picture was generated by ${direct.label} (${direct.id}) alone and is attached to this reply.`, routeLabel: direct.id, latencyMs })
+              .where(eq(schema.runParts.id, partId));
+            const replyText = `Here's your picture — made by ${direct.label} only, just now. Use Download to keep it.${honestNotes.length > 0 ? `\n\n${honestNotes.join("\n")}` : ""}`;
+            await db
+              .update(schema.runs)
+              .set({ status: "done", finalResult: replyText, combinerNote: `${directNote} ${execLog.summary()}`, totalLatencyMs: Date.now() - startedAll })
+              .where(eq(schema.runs.id, runId));
+            const replyIns = await db.insert(schema.chatMessages).values({ chatId, role: "assistant", content: replyText, runId }).returning({ id: schema.chatMessages.id });
+            const ext = gen.contentType.includes("png") ? "png" : "jpg";
+            const blobKey = `chat-generated/${chatId}/${replyIns[0]!.id}-image.${ext}`;
+            await ctx.blobs.put(blobKey, gen.bytes, { contentType: gen.contentType });
+            await db.insert(schema.chatAttachments).values({
+              messageId: replyIns[0]!.id,
+              chatId,
+              userId: user.id,
+              fileName: `ekam-image.${ext}`,
+              mimeType: gen.contentType,
+              kind: "image",
+              sizeBytes: gen.bytes.length,
+              blobKey,
+              extractedText: null,
+            });
+            ctx.invalidateQueries();
+            return { ok: true, chatId, message: `Done — your picture from ${direct.label} is in the chat.` };
+          }
+          const system = `You are ${direct.label}, answering directly inside EKAM because the user picked you in the model picker. Answer the user's message yourself, completely and in your own words. Never repeat the user's words back as your reply: if they greet you, greet them back warmly and ask how you can help. If the user asks for HTML or a web page (for example a calculator), give complete working HTML code in a fenced html block so EKAM can preview it live.`;
+          const userMsg = `${taskForEngine}\n\n${thinkingNote(settings.thinking)}\n${lengthNote(settings.length)}`;
+          const text = await callNvidiaChat(conn.apiKey, direct.id, system, userMsg, {
+            maxTokens: budgets.combineTokens,
+            temperature: budgets.temperature,
+            timeoutMs: BUDGET_MS.overall,
+            deadlineAt: overallDeadline,
+            images: directImages,
+          });
+          const latencyMs = Date.now() - directStarted;
+          const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+          if (norm(text) && norm(text) === norm(args.content)) {
+            await recordLearning(ctx, user.id, "direct", direct.id, false, 0);
+            await db
+              .update(schema.runParts)
+              .set({ status: "failed", errorNote: `${direct.label} only repeated the message back instead of answering it.`, latencyMs })
+              .where(eq(schema.runParts.id, partId));
+            return failReply(
+              `${direct.label} only repeated your message back instead of answering it, so I haven't counted it as an answer. No other model was tried, because you selected only this model — send it again, or pick Brain to let EKAM work normally.`,
+              directNote,
+            );
+          }
+          await recordLearning(ctx, user.id, "direct", direct.id, true, latencyMs);
+          await db
+            .update(schema.runParts)
+            .set({ status: "done", output: text, routeLabel: direct.id, latencyMs })
+            .where(eq(schema.runParts.id, partId));
+          const replyText = honestNotes.length > 0 ? `${text}\n\n${honestNotes.join("\n")}` : text;
+          await db
+            .update(schema.runs)
+            .set({ status: "done", finalResult: replyText, combinerNote: `${directNote} ${execLog.summary()}`, totalLatencyMs: Date.now() - startedAll })
+            .where(eq(schema.runs.id, runId));
+          await db.insert(schema.chatMessages).values({ chatId, role: "assistant", content: replyText, runId });
+          ctx.invalidateQueries();
+          return { ok: true, chatId, message: "Done." };
+        } catch (e) {
+          const detail = e instanceof Error ? e.message : String(e);
+          await recordLearning(ctx, user.id, direct.kind === "image" ? "image_creation" : "direct", direct.id, false, 0);
+          await db
+            .update(schema.runParts)
+            .set({ status: "failed", errorNote: detail.slice(0, 300), latencyMs: Date.now() - directStarted })
+            .where(eq(schema.runParts.id, partId));
+          if (direct.kind === "image") {
+            return failReply(
+              `I couldn't make that picture just now — ${direct.label} didn't serve it, and no image was made. No other picture model was tried, because you selected only this model — pick Brain and EKAM will try its picture models in order.`,
+              directNote,
+            );
+          }
+          return failReply(
+            `${direct.label} couldn't answer just now, so there is no reply this time. No other model was tried, because you selected only this model — try again, pick another model, or pick Brain to let EKAM work normally.`,
+            `${directNote} The picked model failed: ${detail.slice(0, 200)}`,
+          );
+        }
+      }
 
       try {
         // 0. ONE Brain decides MULTIPLY / DIVIDE / SINGLE (flagship).
         //    It falls back to DIVIDE — the current behaviour — if the
         //    decision could not be read. The engine sees the
         //    attachment context as source material.
-        const modeDecision = await decideOneBrainMode(ctx, user.id, conn, taskForEngine, settings);
+        // Routing priority: explicit code and simple tasks are decided
+        // deterministically (classification budget 8s, runs instantly)
+        // and never wait on the ONE Brain; everything else is classified
+        // by the brain inside its 8s budget.
+        const classStarted = Date.now();
+        const intent = routeIntent(args.content);
+        const fastPlan = fastPathPlan(args.content, settings.seats);
+        execLog.add({ stage: "brain-classification", seat: intent, ms: Date.now() - classStarted, ok: true, detail: `budget ${BUDGET_MS.brainClassification / 1000}s` });
+        const modeDecision = fastPlan
+          ? { decision: { mode: "DIVIDE" as const, capability: null, reason: "" }, note: intent === "code" ? "Routing: explicit code request — code seat, never image." : "Routing: simple task — single seat, no division." }
+          : await decideOneBrainMode(ctx, user.id, conn, taskForEngine, settings, { deadlineAt: overallDeadline, log: execLog });
         const modeNote = modeDecision.note;
+        execLog.route = `${intent}/${modeDecision.decision.mode.toLowerCase()}`;
 
         // 1. Divide (or answer directly, on the fast path) — or build
         //    the one part the ONE Brain named for MULTIPLY / SINGLE.
@@ -1850,7 +2193,7 @@ export const Actions = {
           // best. If multiplying fails outright, fall through to the
           // normal one-part dispatch below instead of failing the run.
           try {
-            multiplyOutcome = await multiplyPart(ctx, user.id, conn, cap, goal, taskForEngine, attachmentContext, settings);
+            multiplyOutcome = await multiplyPart(ctx, user.id, conn, cap, goal, taskForEngine, attachmentContext, settings, { deadlineAt: overallDeadline, log: execLog });
           } catch {
             multiplyOutcome = null;
           }
@@ -1860,7 +2203,7 @@ export const Actions = {
           dividerNote = `${modeNote} ${settingsSummaryLine(settings)}`;
         } else {
           // DIVIDE (or fallback): Qwen divides as today.
-          const divided = await divideTask(ctx, user.id, conn, taskForEngine, settings);
+          const divided = await divideTask(ctx, user.id, conn, taskForEngine, settings, { deadlineAt: overallDeadline, log: execLog, routeText: args.content });
           plan = divided.plan;
           dividerNote = `${modeNote} ${divided.note} ${settingsSummaryLine(settings)}`;
         }
@@ -1895,8 +2238,13 @@ export const Actions = {
           if (t.length <= 60 && r.length <= t.length + 5 && (r.startsWith(t) || t.startsWith(r))) return true;
           return false;
         };
-        const results = await Promise.all(
+        // Independent parts run CONCURRENTLY, each specialist inside
+        // its 35s budget (a single part may use the unused allocation
+        // inside the 90s overall cap), collected with allSettled so
+        // partial results survive and missing parts are named.
+        const settled = await Promise.allSettled(
           partRows.map(async ({ id, cap, part }) => {
+            const partDeadline = plan.parts.length === 1 ? overallDeadline - 1000 : Math.min(overallDeadline, Date.now() + BUDGET_MS.specialist);
             if (multiplyOutcome) {
               // MULTIPLY already ran for this single part — the ONE
               // Brain judged the best answer. Record it like a normal
@@ -1913,18 +2261,21 @@ export const Actions = {
               let out = await callWithLearning(ctx, user.id, conn, cap, cap.system, userMsg, {
                 maxTokens: budgets.partTokens,
                 temperature: budgets.temperature,
-                // Fail fast (30s, was 45s): callWithLearning tries a
-                // seat's models one after another, so a 45s timeout
-                // per model adds up to minutes on a slow day. A slow
-                // route drops out quickly and the next model answers.
-                timeoutMs: 30000,
+                timeoutMs: Math.max(BUDGET_MS.specialist, remainingMs(partDeadline)),
+                deadlineAt: partDeadline,
+                log: execLog,
+                stage: "specialist",
+                race: partRows.length === 1 ? 2 : 1,
               });
               if (isEchoOf(out.text, plan.goal) || isEchoOf(out.text, part.instruction)) {
                 await recordLearning(ctx, user.id, cap.key, out.model, false, out.latencyMs);
                 const retry = await callWithLearning(ctx, user.id, conn, { ...cap, models: [FLAGSHIP] }, `${cap.system}\n\nNever repeat the user's own words back to them. Answer in your own words.`, userMsg, {
                   maxTokens: budgets.partTokens,
                   temperature: budgets.temperature,
-                  timeoutMs: 30000,
+                  timeoutMs: Math.max(BUDGET_MS.specialist, remainingMs(partDeadline)),
+                  deadlineAt: partDeadline,
+                  log: execLog,
+                  stage: "specialist-echo-retry",
                 }).catch(() => null);
                 if (retry && !isEchoOf(retry.text, plan.goal) && !isEchoOf(retry.text, part.instruction)) {
                   out = retry;
@@ -1951,6 +2302,11 @@ export const Actions = {
             }
           }),
         );
+        const results = settled.map((r, i) => {
+          if (r.status === "fulfilled") return r.value;
+          const row = partRows[i]!;
+          return { capabilityLabel: row.cap.label, title: row.part.title, output: null as string | null };
+        });
 
         const doneCount = results.filter((r) => r.output).length;
         if (doneCount === 0) {
@@ -1963,8 +2319,13 @@ export const Actions = {
         // 3. Auto-combine into one reply. Any honest attachment notes
         //    (an unseen photo, an unreadable document) are appended to
         //    the reply itself — stated, never hidden.
-        const combined = await combineParts(ctx, user.id, conn, taskForEngine, plan, results, settings);
-        const replyText = honestNotes.length > 0 ? `${combined.text}\n\n${honestNotes.join("\n")}` : combined.text;
+        const combined = await combineParts(ctx, user.id, conn, taskForEngine, plan, results, settings, { deadlineAt: overallDeadline, log: execLog });
+        const failedTitles = results.filter((r) => !r.output).map((r) => r.title);
+        const partialNote = failedTitles.length > 0 && doneCount > 0 && plan.parts.length > 1
+          ? [`One part couldn't be finished this time (${failedTitles.join(", ")}) — the rest is above, and the missing part wasn't invented. Ask again for that part if you still need it.`]
+          : [];
+        const allNotes = [...honestNotes, ...partialNote];
+        const replyText = allNotes.length > 0 ? `${combined.text}\n\n${allNotes.join("\n")}` : combined.text;
         // Final safety net: a bare echo of the user's own message never
         // ships as the reply.
         let finalReply = replyText;
@@ -1984,7 +2345,7 @@ export const Actions = {
         let mixedImage: { bytes: Uint8Array; contentType: string } | null = null;
         if (mixedTask) {
           try {
-            const img = await generateImageNvidia(conn.apiKey, args.content);
+            const img = await generateImageNvidia(conn.apiKey, args.content, undefined, { deadlineAt: overallDeadline, log: execLog });
             mixedImage = img;
           } catch (e) {
             const detail = e instanceof Error ? e.message.slice(0, 200) : "the image endpoint did not answer";
@@ -1993,7 +2354,7 @@ export const Actions = {
         }
         await db
           .update(schema.runs)
-          .set({ status: "done", finalResult: finalReply, combinerNote: multiplyOutcome ? `${combined.note} ${multiplyOutcome.note}` : combined.note, totalLatencyMs: Date.now() - startedAll })
+          .set({ status: "done", finalResult: finalReply, combinerNote: `${multiplyOutcome ? `${combined.note} ${multiplyOutcome.note}` : combined.note} ${execLog.summary()}`, totalLatencyMs: Date.now() - startedAll })
           .where(eq(schema.runs.id, runId));
         const replyIns = await db
           .insert(schema.chatMessages)
@@ -2016,6 +2377,7 @@ export const Actions = {
           });
         }
         ctx.invalidateQueries();
+        execLog.flush("done");
         return { ok: true, chatId, message: "Done." };
       } catch (e) {
         const msg = e instanceof Error ? e.message.slice(0, 300) : "unknown error";
@@ -2065,8 +2427,8 @@ export const Actions = {
           .filter((r) => r.routeClass.includes("/"))
           .map((r) => ({
             capabilityKey: r.capabilityKey,
-            capabilityLabel: CAP_BY_KEY.get(r.capabilityKey)?.label ?? r.capabilityKey,
-            routeLabel: routeLabelFor(r.routeClass),
+            capabilityLabel: r.capabilityKey === "direct" ? "Direct model picker" : (CAP_BY_KEY.get(r.capabilityKey)?.label ?? r.capabilityKey),
+            routeLabel: r.capabilityKey === "direct" ? r.routeClass : routeLabelFor(r.routeClass),
             sent: r.sent,
             done: r.done,
             failed: r.failed,
